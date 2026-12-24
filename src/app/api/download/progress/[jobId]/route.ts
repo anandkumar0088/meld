@@ -3,6 +3,9 @@ import { jobManager } from '@/lib/job-manager';
 import { DownloadJob } from '@/lib/types';
 import { isValidJobId } from '@/lib/security';
 import { updateDownloadStatus } from '@/lib/db';
+import { normalizeBackendUrl } from '@/lib/engine';
+
+export const maxDuration = 60;
 
 export async function GET(
   req: NextRequest,
@@ -19,10 +22,10 @@ export async function GET(
   }
 
   // 1. Proxy SSE from external dedicated backend if configured and keep DB synced
-  const backendUrl = process.env.MEDIAVAULT_BACKEND_URL;
+  const backendUrl = normalizeBackendUrl(process.env.MEDIAVAULT_BACKEND_URL);
   if (backendUrl) {
     try {
-      const targetUrl = `${backendUrl.replace(/\/+$/, '')}/api/download/progress/${jobId}`;
+      const targetUrl = `${backendUrl}/api/download/progress/${jobId}`;
       const backendRes = await fetch(targetUrl, {
         headers: { Accept: 'text/event-stream' },
         signal: req.signal,

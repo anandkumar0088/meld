@@ -59,11 +59,11 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# CORS setup
+# CORS setup (wildcard origins must not pair with allow_credentials=True per Fetch/CORS spec)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=True,
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
     expose_headers=["Content-Disposition", "Content-Length", "Content-Type"],
@@ -285,6 +285,12 @@ def root():
 def health_check():
     ffmpeg_exe = get_ffmpeg_path()
     cookie_file = get_cookie_file()
+    cookies_configured = cookie_file is not None
+    if cookie_file and cookie_file.startswith(tempfile.gettempdir()):
+        try:
+            os.unlink(cookie_file)
+        except Exception:
+            pass
     try:
         total_space, used_space, free_space = shutil.disk_usage(TEMP_STORAGE_DIR)
         storage_info = {
@@ -309,7 +315,7 @@ def health_check():
             "ytDlpVersion": getattr(yt_dlp.version, "__version__", None) if yt_dlp else None,
             "ffmpegAvailable": ffmpeg_exe is not None,
             "ffmpegPath": ffmpeg_exe,
-            "cookiesConfigured": cookie_file is not None,
+            "cookiesConfigured": cookies_configured,
         },
         "storage": storage_info,
         "activeJobs": len([j for j in JOBS.values() if j.get("status") in ("queued", "downloading", "merging")]),
@@ -350,6 +356,8 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
             "extract_flat": False,
             "no_color": True,
             "noplaylist": True,
+            "cachedir": False,
+            "socket_timeout": 20,
         }
 
         if has_node:
@@ -792,6 +800,12 @@ def run_download_worker(job_id: str, clean_title: str):
             job["status"] = "failed"
             job["errorMessage"] = f"Worker runtime exception: {str(exc)}"
         cleanup_job_files(job_id)
+    finally:
+        if cookie_file and cookie_file.startswith(tempfile.gettempdir()):
+            try:
+                os.unlink(cookie_file)
+            except Exception:
+                pass
 
 
 def cleanup_job_files(job_id: str):

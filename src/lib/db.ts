@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { DownloadHistoryItem } from './types';
+import { normalizeBackendUrl } from './engine';
 
 // On Vercel serverless functions, only /tmp is writable
 const DATA_DIR = process.env.VERCEL
@@ -212,7 +213,7 @@ export function updateDownloadStatus(
 }
 
 export function getAllHistory(): DownloadHistoryItem[] {
-  const hasRemoteWorker = Boolean(process.env.MEDIAVAULT_BACKEND_URL);
+  const hasRemoteWorker = Boolean(normalizeBackendUrl(process.env.MEDIAVAULT_BACKEND_URL));
   const db = getDatabase();
   if (db) {
     try {

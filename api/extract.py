@@ -285,12 +285,19 @@ def extract_video_info(video_url):
     cookie_file = get_cookie_file()
     has_node = shutil.which('node') is not None
 
-    # Valid yt-dlp YouTube client strategies: default first, then mobile VR / embedded fallbacks
-    client_strategies = [
-        None,
-        ['android_vr', 'tv_downgraded'],
-        ['web_embedded', 'android', 'ios'],
-    ]
+    # When Node.js is absent (e.g., Vercel Python Serverless), prefer mobile/VR clients without JS challenges
+    if has_node:
+        client_strategies = [
+            None,
+            ['android_vr', 'tv_downgraded'],
+            ['web_embedded', 'android', 'ios'],
+        ]
+    else:
+        client_strategies = [
+            ['android_vr', 'tv_downgraded'],
+            ['android', 'ios'],
+            None,
+        ]
 
     raw = None
     last_err_str = ''
@@ -303,6 +310,8 @@ def extract_video_info(video_url):
             'extract_flat': False,
             'no_color': True,
             'noplaylist': True,
+            'cachedir': False,
+            'socket_timeout': 15,
         }
 
         if has_node:
@@ -382,13 +391,18 @@ class handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         cookie_file = get_cookie_file()
+        if cookie_file and cookie_file.startswith(tempfile.gettempdir()):
+            try:
+                os.unlink(cookie_file)
+            except Exception:
+                pass
         self._send_json(200, {
             'success': True,
             'service': 'MediaVault Python Extraction Engine',
             'status': 'healthy',
             'python_version': sys.version.split()[0],
             'yt_dlp_ready': yt_dlp is not None,
-            'yt_dlp_version': getattr(yt_dlp.version, '__version__', None) if yt_dlp else None,
+            'yt_dlp_version': getattr(getattr(yt_dlp, 'version', None), '__version__', None) if yt_dlp else None,
             'cookies_configured': cookie_file is not None,
         })
 

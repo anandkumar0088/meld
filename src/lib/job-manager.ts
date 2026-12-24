@@ -7,10 +7,19 @@ import { getFfmpegPath, findPythonBinary } from './engine';
 import { sanitizeFilename, sanitizeOutputExtension } from './security';
 import { saveDownloadRecord, updateDownloadStatus } from './db';
 
-export const TEMP_DIR = path.resolve(process.cwd(), 'temp_downloads');
+// On Vercel serverless functions, only /tmp is writable (cwd /var/task is read-only)
+export const TEMP_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'mediavault_temp')
+  : path.resolve(process.cwd(), 'temp_downloads');
 
-if (!fs.existsSync(TEMP_DIR)) {
-  fs.mkdirSync(TEMP_DIR, { recursive: true });
+function ensureTempDir(): void {
+  try {
+    if (!fs.existsSync(TEMP_DIR)) {
+      fs.mkdirSync(TEMP_DIR, { recursive: true });
+    }
+  } catch (err) {
+    console.warn('[MediaVault JobManager] Unable to create temp directory:', (err as Error).message);
+  }
 }
 
 // Strip ANSI color escape sequences if yt-dlp emits any
@@ -80,6 +89,8 @@ class JobManager {
       format: safeExt,
       status: 'queued',
     });
+
+    ensureTempDir();
 
     // Start processing in background
     this.startDownload(jobId, cleanTitle);

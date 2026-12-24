@@ -9,11 +9,39 @@ let pythonChecked = false;
 let cachedFfmpegPath: string | null = null;
 let ffmpegChecked = false;
 
+let cachedYtDlpVersion: string | null = null;
+let ytDlpChecked = false;
+
 /**
- * Dynamically probes for a working Python binary in the environment.
- * Tests PYTHON_PATH, PYTHON_BIN, python3, python, and py without throwing.
+ * Normalizes MEDIAVAULT_BACKEND_URL so missing schemes or trailing slashes don't break fetch().
+ */
+export function normalizeBackendUrl(rawUrl?: string | null): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  let trimmed = rawUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  if (!/^https?:\/\//i.test(trimmed)) {
+    trimmed = `https://${trimmed}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Dynamically probes for a working Python binary with yt-dlp in the local environment.
+ * On Vercel Node.js serverless functions, OS python3 lacks yt-dlp, so return null
+ * to route analysis cleanly to /api/extract or MEDIAVAULT_BACKEND_URL.
  */
 export function findPythonBinary(): string | null {
+  if (process.env.VERCEL) {
+    return null;
+  }
   if (pythonChecked) {
     return cachedPythonCmd;
   }
@@ -36,16 +64,27 @@ export function findPythonBinary(): string | null {
       }).trim();
 
       if (out.toLowerCase().includes('python')) {
-        cachedPythonCmd = cmd;
-        console.log(`[MediaVault Engine] Detected Python executable: ${cmd} (${out})`);
-        return cmd;
+        try {
+          const ver = execFileSync(
+            /*turbopackIgnore: true*/ cmd,
+            ['-c', 'import yt_dlp; print(yt_dlp.version.__version__)'],
+            { encoding: 'utf-8', timeout: 3500, stdio: ['ignore', 'pipe', 'ignore'] }
+          ).trim();
+          cachedPythonCmd = cmd;
+          cachedYtDlpVersion = ver || null;
+          ytDlpChecked = true;
+          console.log(`[MediaVault Engine] Detected Python + yt-dlp: ${cmd} (${out}, yt-dlp ${ver})`);
+          return cmd;
+        } catch {
+          // Python binary found without yt_dlp; continue probing
+        }
       }
     } catch {
       // Continue checking next candidate
     }
   }
 
-  console.warn('[MediaVault Engine] No local Python executable found in environment.');
+  console.warn('[MediaVault Engine] No local Python executable with yt-dlp found in environment.');
   cachedPythonCmd = null;
   return null;
 }
@@ -54,6 +93,9 @@ export function findPythonBinary(): string | null {
  * Automatically locates the FFmpeg binary on Windows or Linux without throwing.
  */
 export function getFfmpegPath(): string | null {
+  if (process.env.VERCEL) {
+    return null;
+  }
   if (ffmpegChecked) {
     return cachedFfmpegPath;
   }
@@ -119,15 +161,20 @@ export function getFfmpegPath(): string | null {
  * Checks local yt-dlp version if available.
  */
 export function getLocalYtDlpVersion(): string | null {
+  if (process.env.VERCEL) return null;
+  if (ytDlpChecked) return cachedYtDlpVersion;
   const pythonCmd = findPythonBinary();
   if (!pythonCmd) return null;
+  if (ytDlpChecked) return cachedYtDlpVersion;
+  ytDlpChecked = true;
   try {
     const version = execFileSync(
       /*turbopackIgnore: true*/ pythonCmd,
       ['-m', 'yt_dlp', '--version'],
       { encoding: 'utf-8', timeout: 3500, stdio: ['ignore', 'pipe', 'ignore'] }
     ).trim();
-    return version || null;
+    cachedYtDlpVersion = version || null;
+    return cachedYtDlpVersion;
   } catch {
     return null;
   }
@@ -240,16 +287,16 @@ export async function extractMetadata(
   incomingHeaders?: Headers | Record<string, string | null | undefined> | string
 ): Promise<VideoMetadata> {
   // Mode 0: Dedicated external worker service (FastAPI)
-  const backendUrl = process.env.MEDIAVAULT_BACKEND_URL;
+  const backendUrl = normalizeBackendUrl(process.env.MEDIAVAULT_BACKEND_URL);
   if (backendUrl) {
     try {
-      const targetUrl = `${backendUrl.replace(/\/+$/, '')}/api/analyze`;
+      const targetUrl = `${backendUrl}/api/analyze`;
       console.log(`[MediaVault Engine] Delegating extraction to dedicated backend: ${targetUrl}`);
       const res = await fetch(targetUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: videoUrl }),
-        signal: AbortSignal.timeout(35000),
+        signal: AbortSignal.timeout(45000),
       });
 
       const data = await res.json();
@@ -283,7 +330,7 @@ export async function extractMetadata(
     const ffmpeg = getFfmpegPath();
     const args: string[] = [];
 
-    if (fs.existsSync(extractScript)) {
+    if (fs.existsSync(/*turbopackIgnore: true*/ extractScript)) {
       args.push(extractScript, videoUrl);
     } else {
       args.push(
@@ -358,9 +405,9 @@ export async function extractMetadata(
     return record[name] || record[name.toLowerCase()] || null;
   };
 
-  const xForwardedHost = getHeader('x-forwarded-host');
-  const xForwardedProto = getHeader('x-forwarded-proto') || 'https';
-  const reqHost = getHeader('host');
+  const xForwardedHost = getHeader('x-forwarded-host')?.split(',')[0].trim() || null;
+  const xForwardedProto = getHeader('x-forwarded-proto')?.split(',')[0].trim() || 'https';
+  const reqHost = getHeader('host')?.split(',')[0].trim() || null;
 
   if (xForwardedHost) {
     baseUrl = `${xForwardedProto}://${xForwardedHost}`;
@@ -396,8 +443,8 @@ export async function extractMetadata(
   }
 
   const candidateEndpoints = [
-    `${baseUrl}/api/extract.py`,
     `${baseUrl}/api/extract`,
+    `${baseUrl}/api/extract.py`,
   ];
 
   let lastError: Error | null = null;

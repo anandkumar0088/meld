@@ -3,6 +3,9 @@ import path from 'path';
 import fs from 'fs';
 import { isPathSafe, isValidJobId } from '@/lib/security';
 import { jobManager, TEMP_DIR } from '@/lib/job-manager';
+import { normalizeBackendUrl } from '@/lib/engine';
+
+export const maxDuration = 60;
 
 function resolveLocalTarget(jobId: string): string | null {
   const job = jobManager.getJob(jobId);
@@ -77,12 +80,12 @@ export async function HEAD(
 
   const targetPath = resolveLocalTarget(jobId);
   if (!targetPath) {
-    const backendUrl = process.env.MEDIAVAULT_BACKEND_URL;
+    const backendUrl = normalizeBackendUrl(process.env.MEDIAVAULT_BACKEND_URL);
     if (backendUrl) {
       try {
-        const res = await fetch(`${backendUrl.replace(/\/+$/, '')}/api/download/file/${jobId}`, {
+        const res = await fetch(`${backendUrl}/api/download/file/${jobId}`, {
           method: 'HEAD',
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.timeout(15000),
         });
         return new Response(null, { status: res.status });
       } catch {
@@ -114,12 +117,12 @@ export async function GET(
     return NextResponse.json({ error: 'Invalid Job ID' }, { status: 400 });
   }
 
-  const backendUrl = process.env.MEDIAVAULT_BACKEND_URL;
+  const backendUrl = normalizeBackendUrl(process.env.MEDIAVAULT_BACKEND_URL);
   const targetPath = resolveLocalTarget(jobId);
 
   if (!targetPath) {
     if (backendUrl) {
-      return NextResponse.redirect(`${backendUrl.replace(/\/+$/, '')}/api/download/file/${jobId}`, 307);
+      return NextResponse.redirect(`${backendUrl}/api/download/file/${jobId}`, 307);
     }
     return NextResponse.json({ error: 'Requested media file not found or expired.' }, { status: 404 });
   }

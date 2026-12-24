@@ -2,6 +2,9 @@ import { NextRequest, NextResponse, connection } from 'next/server';
 import { jobManager } from '@/lib/job-manager';
 import { isValidJobId } from '@/lib/security';
 import { updateDownloadStatus } from '@/lib/db';
+import { normalizeBackendUrl } from '@/lib/engine';
+
+export const maxDuration = 60;
 
 export async function GET(
   req: NextRequest,
@@ -14,11 +17,11 @@ export async function GET(
     return NextResponse.json({ success: false, error: 'Invalid Job ID' }, { status: 400 });
   }
 
-  const backendUrl = process.env.MEDIAVAULT_BACKEND_URL;
+  const backendUrl = normalizeBackendUrl(process.env.MEDIAVAULT_BACKEND_URL);
   if (backendUrl) {
     try {
-      const targetUrl = `${backendUrl.replace(/\/+$/, '')}/api/download/status/${jobId}`;
-      const res = await fetch(targetUrl, { signal: AbortSignal.timeout(5000) });
+      const targetUrl = `${backendUrl}/api/download/status/${jobId}`;
+      const res = await fetch(targetUrl, { signal: AbortSignal.timeout(15000) });
       const data = await res.json();
       if (res.ok && data?.job) {
         const st = data.job.status;

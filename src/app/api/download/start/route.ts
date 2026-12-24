@@ -6,8 +6,10 @@ import {
   validateAndNormalizeUrl,
 } from '@/lib/security';
 import { jobManager } from '@/lib/job-manager';
-import { isDownloadEngineAvailable } from '@/lib/engine';
+import { isDownloadEngineAvailable, normalizeBackendUrl } from '@/lib/engine';
 import { saveDownloadRecord } from '@/lib/db';
+
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   try {
@@ -41,9 +43,9 @@ export async function POST(req: NextRequest) {
     const cleanQuality = typeof quality === 'string' && quality.trim() ? quality.trim().slice(0, 40) : 'Best';
 
     // 1. Check if external dedicated download worker is configured
-    const backendUrl = process.env.MEDIAVAULT_BACKEND_URL;
+    const backendUrl = normalizeBackendUrl(process.env.MEDIAVAULT_BACKEND_URL);
     if (backendUrl) {
-      const targetUrl = `${backendUrl.replace(/\/+$/, '')}/api/download/start`;
+      const targetUrl = `${backendUrl}/api/download/start`;
       try {
         const res = await fetch(targetUrl, {
           method: 'POST',
@@ -58,7 +60,7 @@ export async function POST(req: NextRequest) {
             uploader,
             duration,
           }),
-          signal: AbortSignal.timeout(10000),
+          signal: AbortSignal.timeout(30000),
         });
         const data = await res.json();
         if (res.ok && data.success && data.jobId) {

@@ -7,7 +7,7 @@
     }
   ],
   "functions": {
-    "api/**/*.py": {
+    "api/extract.py": {
       "maxDuration": 60
     }
   }

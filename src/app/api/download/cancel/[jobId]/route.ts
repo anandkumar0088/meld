@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { jobManager } from '@/lib/job-manager';
 import { isValidJobId } from '@/lib/security';
 import { updateDownloadStatus } from '@/lib/db';
+import { normalizeBackendUrl } from '@/lib/engine';
+
+export const maxDuration = 60;
 
 export async function POST(
   req: NextRequest,
@@ -13,11 +16,11 @@ export async function POST(
     return NextResponse.json({ success: false, error: 'Invalid Job ID' }, { status: 400 });
   }
 
-  const backendUrl = process.env.MEDIAVAULT_BACKEND_URL;
+  const backendUrl = normalizeBackendUrl(process.env.MEDIAVAULT_BACKEND_URL);
   if (backendUrl) {
     try {
-      const targetUrl = `${backendUrl.replace(/\/+$/, '')}/api/download/cancel/${jobId}`;
-      const res = await fetch(targetUrl, { method: 'POST', signal: AbortSignal.timeout(5000) });
+      const targetUrl = `${backendUrl}/api/download/cancel/${jobId}`;
+      const res = await fetch(targetUrl, { method: 'POST', signal: AbortSignal.timeout(15000) });
       const data = await res.json();
       updateDownloadStatus(jobId, 'cancelled', { errorMessage: 'Cancelled by user' });
       return NextResponse.json(data, { status: res.status });
