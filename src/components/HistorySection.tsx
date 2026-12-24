@@ -84,7 +84,18 @@ export const HistorySection: React.FC<HistorySectionProps> = ({
 
   const handleCopyUrl = async (id: string, targetUrl: string) => {
     try {
-      await navigator.clipboard.writeText(targetUrl);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(targetUrl);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = targetUrl;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
       setCopiedId(id);
       setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1800);
     } catch {

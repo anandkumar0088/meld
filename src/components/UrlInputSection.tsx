@@ -48,6 +48,13 @@ export const UrlInputSection: React.FC<UrlInputSectionProps> = ({
 
   const handlePaste = async () => {
     try {
+      if (!navigator.clipboard?.readText) {
+        onPasteNotice?.(
+          'Clipboard paste requires HTTPS or localhost. Tap the link box and paste manually (Ctrl+V / long-press Paste).'
+        );
+        inputRef.current?.focus();
+        return;
+      }
       const text = await navigator.clipboard.readText();
       const trimmed = text.trim();
       if (!trimmed) {
