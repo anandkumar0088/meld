@@ -358,6 +358,19 @@ export async function extractMetadata(
 
       let stdoutData = '';
       let stderrData = '';
+      let settled = false;
+
+      const killTimer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          try {
+            child.kill();
+          } catch {
+            // Ignore
+          }
+          reject(new Error('Media analysis timed out. Please try again.'));
+        }
+      }, 50000);
 
       child.stdout.on('data', (chunk: Buffer) => {
         stdoutData += chunk.toString('utf-8');
@@ -368,6 +381,9 @@ export async function extractMetadata(
       });
 
       child.on('close', (code: number) => {
+        clearTimeout(killTimer);
+        if (settled) return;
+        settled = true;
         if (code !== 0) {
           const errMessage = parseYtDlpError(stderrData);
           console.error('[MediaVault Engine] Extraction failed:', errMessage);
@@ -387,6 +403,9 @@ export async function extractMetadata(
       });
 
       child.on('error', (err: Error) => {
+        clearTimeout(killTimer);
+        if (settled) return;
+        settled = true;
         console.error('[MediaVault Engine] Process spawn error:', err.message);
         reject(new Error(`Failed to execute extraction engine: ${err.message}`));
       });
@@ -649,8 +668,9 @@ export function processRawMetadata(raw: RawYtDlpOutput, originalUrl: string): Vi
       const best = matchingStreams[0].fmt;
       const { w: bw, h: bh } = parseDimensions(best);
 
-      const hasAudio = Boolean(best.acodec && best.acodec !== 'none');
-      const requiresMerge = !hasAudio;
+      const isVideoOnly = best.acodec === 'none';
+      const hasAudio = !isVideoOnly;
+      const requiresMerge = isVideoOnly;
       const rawId = best.format_id || 'best';
 
       let formatId = rawId;
@@ -702,7 +722,8 @@ export function processRawMetadata(raw: RawYtDlpOutput, originalUrl: string): Vi
       .sort(compareVideoStreams);
     const best = sortedV[0].fmt;
     const { w: bw, h: bh } = parseDimensions(best);
-    const hasAudio = Boolean(best.acodec && best.acodec !== 'none');
+    const isVideoOnly = best.acodec === 'none';
+    const hasAudio = !isVideoOnly;
     const approxBytes = best.filesize || best.filesize_approx;
     const rawId = best.format_id || 'b';
     const formatId = !hasAudio && bestAudio?.format_id ? `${rawId}+${bestAudio.format_id}/${rawId}+ba/best` : rawId;

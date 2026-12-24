@@ -172,7 +172,7 @@ export const UrlInputSection: React.FC<UrlInputSectionProps> = ({
             disabled={isAnalyzing}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#181a20] hover:bg-[#22252f] border border-[#2a2e3b] hover:border-[#3b4254] text-[#b4bac4] hover:text-white transition-colors text-[11px] cursor-pointer disabled:opacity-50"
           >
-            <span className="px-1.5 py-0.2 rounded-md bg-[#344F87]/30 text-[#8ab4f8] font-mono text-[10px]">
+            <span className="px-1.5 py-0.5 rounded-md bg-[#344F87]/30 text-[#8ab4f8] font-mono text-[10px]">
               {sample.badge}
             </span>
             <span>{sample.label}</span>

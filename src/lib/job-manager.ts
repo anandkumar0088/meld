@@ -409,6 +409,7 @@ class JobManager {
     const scaleFilter = job.isVertical
       ? 'scale=2160:-2:flags=lanczos'
       : 'scale=-2:2160:flags=lanczos';
+    const isSourceMp4 = path.extname(sourcePath).toLowerCase() === '.mp4';
 
     const ffArgs = [
       '-y',
@@ -419,23 +420,45 @@ class JobManager {
       '-c:v',
       'libx264',
       '-preset',
-      'fast',
+      'veryfast',
       '-crf',
-      '18',
+      '19',
       '-pix_fmt',
       'yuv420p',
       '-c:a',
-      'copy',
+      isSourceMp4 ? 'copy' : 'aac',
+      ...(isSourceMp4 ? [] : ['-b:a', '256k']),
       '-movflags',
       '+faststart',
+      '-progress',
+      'pipe:1',
+      '-nostats',
       upscaledPath,
     ];
 
     const ffChild = spawn(/*turbopackIgnore: true*/ ffmpegPath, ffArgs, {
       cwd: process.cwd(),
-      stdio: ['ignore', 'ignore', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     this.processes.set(jobId, ffChild);
+
+    let lastSpeed = '';
+    ffChild.stdout.on('data', (chunk: Buffer) => {
+      const text = chunk.toString('utf-8');
+      for (const line of text.split(/\r?\n/)) {
+        if (line.startsWith('speed=')) {
+          const sp = line.slice(6).trim();
+          if (sp && sp !== 'N/A') lastSpeed = sp;
+        } else if (line.startsWith('out_time=')) {
+          const tm = line.slice(9).trim().split('.')[0];
+          if (tm && !tm.startsWith('-')) {
+            job.speed = `4K Upscale${lastSpeed ? ` (${lastSpeed})` : ''}`;
+            job.eta = tm;
+            this.notify(jobId);
+          }
+        }
+      }
+    });
 
     let ffStderr = '';
     ffChild.stderr.on('data', (chunk: Buffer) => {

@@ -51,6 +51,8 @@ function buildFileHeaders(targetPath: string, jobId: string, size: number): Reco
   if (ext === '.mp4') contentType = 'video/mp4';
   else if (ext === '.webm') contentType = 'video/webm';
   else if (ext === '.mkv') contentType = 'video/x-matroska';
+  else if (ext === '.avi') contentType = 'video/x-msvideo';
+  else if (ext === '.mov') contentType = 'video/quicktime';
   else if (ext === '.mp3') contentType = 'audio/mpeg';
   else if (ext === '.m4a') contentType = 'audio/mp4';
 

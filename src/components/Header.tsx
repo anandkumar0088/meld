@@ -104,7 +104,7 @@ export const Header: React.FC<HeaderProps> = ({
               <span>History</span>
               {historyCount > 0 && (
                 <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono ${
                     currentView === 'history'
                       ? 'bg-white/20 text-white'
                       : 'bg-[#252833] text-[#9aa0a6]'

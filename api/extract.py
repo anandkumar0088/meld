@@ -227,8 +227,9 @@ def map_raw_to_metadata(raw, video_url):
             best_match, _ = matching[0]
             bw, bh = parse_dimensions(best_match)
 
-            has_audio = best_match.get('acodec') not in (None, 'none')
-            requires_merge = not has_audio
+            is_video_only = best_match.get('acodec') == 'none'
+            has_audio = not is_video_only
+            requires_merge = is_video_only
 
             raw_format_id = str(best_match.get('format_id') or 'best')
             if requires_merge:
@@ -282,7 +283,8 @@ def map_raw_to_metadata(raw, video_url):
     if not parsed_options and video_candidates:
         video_candidates.sort(key=lambda f: score_video_stream(f, 0), reverse=True)
         best_v = video_candidates[0]
-        has_audio = best_v.get('acodec') not in (None, 'none')
+        is_video_only = best_v.get('acodec') == 'none'
+        has_audio = not is_video_only
         v_size = best_v.get('filesize') or best_v.get('filesize_approx') or 0
         w_val, h_val = parse_dimensions(best_v)
         raw_v_id = str(best_v.get('format_id') or 'b')

@@ -248,7 +248,7 @@ export const MediaPreviewCard: React.FC<MediaPreviewCardProps> = ({
                         <span>{getQualityBadge(fmt)}</span>
                         {fmt.fps ? (
                           <span
-                            className={`px-1.5 py-0.2 rounded text-[9px] font-mono ${
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-mono ${
                               isHighFps
                                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                                 : 'bg-white/10 text-[#b4bac4]'
@@ -359,6 +359,7 @@ export const MediaPreviewCard: React.FC<MediaPreviewCardProps> = ({
                 <Download className="w-4 h-4" />
                 <span>
                   Download {selectedFormat ? getQualityBadge(selectedFormat) : ''}
+                  {selectedFormat?.isUpscaled ? ' (Upscale)' : ''}
                 </span>
               </>
             )}

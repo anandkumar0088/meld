@@ -328,6 +328,7 @@ export default function Home() {
 
       upsertJob(newJob);
       connectProgressStream(jobId);
+      void fetchHistory();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to launch download.';
       setDownloadError(msg);

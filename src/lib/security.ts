@@ -1,7 +1,7 @@
 import net from 'net';
 import path from 'path';
 
-const ALLOWED_EXTENSIONS = new Set(['mp4', 'webm', 'mkv', 'mp3', 'm4a']);
+const ALLOWED_EXTENSIONS = new Set(['mp4', 'webm', 'mkv', 'mp3', 'm4a', 'avi', 'mov']);
 
 // Private and reserved IPv4 ranges (CIDR-like checks)
 function isPrivateIPv4(ip: string): boolean {
@@ -134,10 +134,12 @@ export function isValidJobId(jobId: string): boolean {
 /**
  * Validates and restricts output extensions to safe media containers.
  */
-export function sanitizeOutputExtension(ext?: string): 'mp4' | 'webm' | 'mkv' | 'mp3' | 'm4a' {
+export function sanitizeOutputExtension(
+  ext?: string
+): 'mp4' | 'webm' | 'mkv' | 'mp3' | 'm4a' | 'avi' | 'mov' {
   const clean = (ext || 'mp4').toLowerCase().replace(/^\./, '').trim();
   if (ALLOWED_EXTENSIONS.has(clean)) {
-    return clean as 'mp4' | 'webm' | 'mkv' | 'mp3' | 'm4a';
+    return clean as 'mp4' | 'webm' | 'mkv' | 'mp3' | 'm4a' | 'avi' | 'mov';
   }
   return 'mp4';
 }
@@ -146,10 +148,10 @@ export function sanitizeOutputExtension(ext?: string): 'mp4' | 'webm' | 'mkv' | 
  * Validates yt-dlp format selector strings to prevent unexpected argument injection.
  */
 export function isValidFormatId(formatId: string): boolean {
-  if (!formatId || typeof formatId !== 'string' || formatId.length > 200) {
+  if (!formatId || typeof formatId !== 'string' || formatId.length > 500) {
     return false;
   }
-  return /^[a-zA-Z0-9_+./[\]=<>,-]+$/.test(formatId);
+  return /^[a-zA-Z0-9_+./:[\]=<>,-]+$/.test(formatId);
 }
 
 /**

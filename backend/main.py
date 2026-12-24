@@ -561,8 +561,9 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
             best, _ = matching[0]
             bw, bh = parse_dimensions(best)
 
-            has_audio = best.get("acodec") not in (None, "none")
-            requires_merge = not has_audio
+            is_video_only = best.get("acodec") == "none"
+            has_audio = not is_video_only
+            requires_merge = is_video_only
 
             best_fmt_id = str(best.get("format_id") or "best")
             if requires_merge:
@@ -679,7 +680,8 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
     if not parsed_options and video_candidates:
         video_candidates.sort(key=lambda f: score_video_stream(f, 0), reverse=True)
         best_v = video_candidates[0]
-        has_audio = best_v.get("acodec") not in (None, "none")
+        is_video_only = best_v.get("acodec") == "none"
+        has_audio = not is_video_only
         v_bytes = best_v.get("filesize") or best_v.get("filesize_approx")
         w_val, h_val = parse_dimensions(best_v)
         raw_v_id = str(best_v.get("format_id") or "best")
@@ -892,6 +894,8 @@ def run_download_worker(job_id: str, clean_title: str):
                         if job.get("isVertical")
                         else "scale=-2:2160:flags=lanczos"
                     )
+                    is_source_mp4 = final_file.suffix.lower() == ".mp4"
+                    audio_args = ["-c:a", "copy"] if is_source_mp4 else ["-c:a", "aac", "-b:a", "256k"]
                     ff_proc = subprocess.Popen(
                         [
                             ffmpeg_exe,
@@ -903,13 +907,12 @@ def run_download_worker(job_id: str, clean_title: str):
                             "-c:v",
                             "libx264",
                             "-preset",
-                            "fast",
+                            "veryfast",
                             "-crf",
-                            "18",
+                            "19",
                             "-pix_fmt",
                             "yuv420p",
-                            "-c:a",
-                            "copy",
+                            *audio_args,
                             "-movflags",
                             "+faststart",
                             str(upscaled_file),

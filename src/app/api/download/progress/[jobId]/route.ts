@@ -101,10 +101,46 @@ export async function GET(
   }
 
   const encoder = new TextEncoder();
+  let cleanupFn: (() => void) | null = null;
 
   const stream = new ReadableStream({
     start(controller) {
+      let closed = false;
+      let interval: ReturnType<typeof setInterval> | null = null;
+      let unsubscribe: (() => void) | null = null;
+
+      const closeStream = () => {
+        if (closed) return;
+        closed = true;
+        if (interval) {
+          clearInterval(interval);
+          interval = null;
+        }
+        if (unsubscribe) {
+          unsubscribe();
+          unsubscribe = null;
+        }
+        try {
+          controller.close();
+        } catch {
+          // Ignore
+        }
+      };
+
+      cleanupFn = () => {
+        if (interval) {
+          clearInterval(interval);
+          interval = null;
+        }
+        if (unsubscribe) {
+          unsubscribe();
+          unsubscribe = null;
+        }
+        closed = true;
+      };
+
       const sendEvent = (job: DownloadJob) => {
+        if (closed) return;
         try {
           const data = `data: ${JSON.stringify(job)}\n\n`;
           controller.enqueue(encoder.encode(data));
@@ -114,34 +150,29 @@ export async function GET(
             job.status === 'failed' ||
             job.status === 'cancelled'
           ) {
-            setTimeout(() => {
-              try {
-                controller.close();
-              } catch {
-                // Ignore
-              }
-            }, 500);
+            setTimeout(closeStream, 400);
           }
         } catch {
-          // Controller might already be closed
+          closeStream();
         }
       };
 
-      const unsubscribe = jobManager.subscribe(jobId, sendEvent);
+      unsubscribe = jobManager.subscribe(jobId, sendEvent);
 
       // Heartbeat ping every 15s to keep connection open
-      const interval = setInterval(() => {
+      interval = setInterval(() => {
+        if (closed) return;
         try {
           controller.enqueue(encoder.encode(': heartbeat\n\n'));
         } catch {
-          clearInterval(interval);
+          closeStream();
         }
       }, 15000);
 
-      req.signal.addEventListener('abort', () => {
-        clearInterval(interval);
-        unsubscribe();
-      });
+      req.signal.addEventListener('abort', closeStream);
+    },
+    cancel() {
+      cleanupFn?.();
     },
   });
 
