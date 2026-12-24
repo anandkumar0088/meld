@@ -157,7 +157,7 @@ export const DownloadProgressCard: React.FC<DownloadProgressCardProps> = ({
               : 'bg-[#22252f] text-[#7c8392]'
           }`}
         >
-          2. {job.ext === 'mp3' ? 'Encode MP3' : 'Mux FFmpeg'}
+          2. {job.ext === 'mp3' ? 'Encode MP3' : job.ext === 'm4a' ? 'Extract M4A' : 'Mux FFmpeg'}
         </span>
         <span className="text-[#4a5060]">→</span>
         <span

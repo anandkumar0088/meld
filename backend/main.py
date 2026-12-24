@@ -231,6 +231,8 @@ class StartDownloadRequest(BaseModel):
     quality: str = "Best"
     uploader: Optional[str] = None
     duration: Optional[str] = None
+    upscale4k: bool = False
+    isVertical: bool = False
 
 
 @app.middleware("http")
@@ -330,6 +332,54 @@ def is_storyboard_format(fmt: Dict[str, Any]) -> bool:
     )
 
 
+def parse_dimensions(fmt: Dict[str, Any]) -> tuple[int, int]:
+    w = fmt.get("width") or 0
+    h = fmt.get("height") or 0
+    if (not w or not h) and fmt.get("resolution"):
+        m = re.match(r"^(\d+)x(\d+)$", str(fmt.get("resolution")).strip().lower())
+        if m:
+            w = w or int(m.group(1))
+            h = h or int(m.group(2))
+    return int(w), int(h)
+
+
+def score_audio_stream(fmt: Dict[str, Any]) -> tuple:
+    fmt_id = str(fmt.get("format_id") or "").lower()
+    note = str(fmt.get("format_note") or "").lower()
+    not_drc = 0 if ("drc" in fmt_id or "drc" in note) else 1
+    lang_pref = fmt.get("language_preference")
+    primary_lang = 1 if (lang_pref is None or lang_pref >= 0) else 0
+    bitrate = fmt.get("abr") or fmt.get("tbr") or 0
+    sample_rate = fmt.get("asr") or 0
+    channels = fmt.get("audio_channels") or 2
+    return (primary_lang, not_drc, bitrate, sample_rate, channels)
+
+
+def score_video_stream(fmt: Dict[str, Any], quality_edge: int) -> tuple:
+    fps = fmt.get("fps") or 0
+    high_fps = 1 if fps >= 50 else 0
+    w, h = parse_dimensions(fmt)
+    pixels = w * h
+    protocol = str(fmt.get("protocol") or "").lower()
+    is_direct_https = 0 if "m3u8" in protocol else 1
+    bitrate = fmt.get("tbr") or fmt.get("vbr") or 0
+    is_mp4_compat = 1 if fmt.get("ext") == "mp4" else 0
+    return (high_fps, fps, quality_edge, pixels, is_direct_https, bitrate, is_mp4_compat)
+
+
+def has_playable_formats(raw: Optional[Dict[str, Any]]) -> bool:
+    if not raw:
+        return False
+    if raw.get("url"):
+        return True
+    for f in (raw.get("formats") or []):
+        if is_storyboard_format(f):
+            continue
+        if f.get("vcodec") != "none" or f.get("acodec") not in (None, "none"):
+            return True
+    return False
+
+
 def extract_media_info_core(video_url: str) -> Dict[str, Any]:
     if yt_dlp is None:
         raise RuntimeError("yt-dlp is not installed in the Python runtime.")
@@ -376,7 +426,7 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 raw = ydl.extract_info(video_url, download=False)
-            if raw and (raw.get("formats") or raw.get("url")):
+            if has_playable_formats(raw):
                 break
         except Exception as err:
             last_err_str = str(err)
@@ -454,10 +504,16 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
     audio_candidates = [
         f for f in raw_formats if f.get("vcodec") == "none" and f.get("acodec") not in (None, "none")
     ]
-    audio_candidates.sort(key=lambda x: (x.get("abr") or 0), reverse=True)
+    audio_candidates.sort(key=score_audio_stream, reverse=True)
     best_audio = audio_candidates[0] if audio_candidates else None
+    best_m4a_candidates = [
+        f for f in audio_candidates
+        if f.get("ext") == "m4a" or str(f.get("acodec") or "").startswith("mp4a")
+    ]
+    best_m4a_stream = best_m4a_candidates[0] if best_m4a_candidates else None
 
     quality_targets = [
+        {"label": "8K", "dim_cap": 4320, "name": "4320p (8K UHD)"},
         {"label": "4K", "dim_cap": 2160, "name": "2160p (4K UHD)"},
         {"label": "2K", "dim_cap": 1440, "name": "1440p (2K QHD)"},
         {"label": "1080p", "dim_cap": 1080, "name": "1080p (Full HD)"},
@@ -474,39 +530,36 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
         for f in raw_formats:
             if f.get("vcodec") == "none":
                 continue
-            fh = f.get("height") or 0
-            fw = f.get("width") or 0
+            fw, fh = parse_dimensions(f)
             quality_edge = min(fh, fw) if (is_vertical and fh > 0 and fw > 0) else fh
             note = str(f.get("format_note", "")).lower()
+            res = str(f.get("resolution", "")).lower()
 
-            if target["label"] == "4K":
-                if quality_edge >= 2160 or fw >= 3840 or "2160p" in note or "4k" in note:
-                    matching.append(f)
+            matched = False
+            if target["label"] == "8K":
+                matched = quality_edge >= 4320 or fw >= 7680 or "4320p" in note or "8k" in note or "7680x" in res
+            elif target["label"] == "4K":
+                matched = (2160 <= quality_edge < 4320) or (3840 <= fw < 7680 and not is_vertical) or "2160p" in note or "4k" in note or "3840x" in res
             elif target["label"] == "2K":
-                if (1440 <= quality_edge < 2160) or (2560 <= fw < 3840 and not is_vertical) or "1440p" in note or "2k" in note:
-                    matching.append(f)
+                matched = (1440 <= quality_edge < 2160) or (2560 <= fw < 3840 and not is_vertical) or "1440p" in note or "2k" in note
             elif target["label"] == "1080p":
-                if (1080 <= quality_edge < 1440) or (1920 <= fw < 2560 and not is_vertical) or "1080p" in note:
-                    matching.append(f)
+                matched = (1080 <= quality_edge < 1440) or (1920 <= fw < 2560 and not is_vertical) or "1080p" in note or "fhd" in note
             elif target["label"] == "720p":
-                if (720 <= quality_edge < 1080) or (1280 <= fw < 1920 and not is_vertical) or "720p" in note:
-                    matching.append(f)
+                matched = (720 <= quality_edge < 1080) or (1280 <= fw < 1920 and not is_vertical) or "720p" in note
             elif target["label"] == "480p":
-                if (480 <= quality_edge < 720) or "480p" in note:
-                    matching.append(f)
+                matched = (480 <= quality_edge < 720) or "480p" in note
             elif target["label"] == "360p":
-                if (360 <= quality_edge < 480) or "360p" in note:
-                    matching.append(f)
+                matched = (360 <= quality_edge < 480) or "360p" in note
             elif target["label"] == "240p":
-                if 144 <= quality_edge < 360:
-                    matching.append(f)
+                matched = 144 <= quality_edge < 360
+
+            if matched:
+                matching.append((f, quality_edge))
 
         if matching:
-            matching.sort(
-                key=lambda x: ((x.get("tbr") or x.get("vbr") or 0) + (50 if x.get("ext") == "mp4" else 0)),
-                reverse=True,
-            )
-            best = matching[0]
+            matching.sort(key=lambda item: score_video_stream(item[0], item[1]), reverse=True)
+            best, _ = matching[0]
+            bw, bh = parse_dimensions(best)
 
             has_audio = best.get("acodec") not in (None, "none")
             requires_merge = not has_audio
@@ -514,9 +567,13 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
             best_fmt_id = str(best.get("format_id") or "best")
             if requires_merge:
                 dim_filter = f"width<={target['dim_cap']}" if is_vertical else f"height<={target['dim_cap']}"
+                fps_pref = f"bestvideo[{dim_filter}][fps>=50]+bestaudio/" if (best.get("fps") or 0) >= 50 else ""
+                best_audio_id = str(best_audio.get("format_id")) if (best_audio and best_audio.get("format_id")) else ""
+                audio_pair = f"{best_fmt_id}+{best_audio_id}/" if best_audio_id else ""
                 fmt_id = (
-                    f"{best_fmt_id}+140/"
+                    f"{audio_pair}"
                     f"{best_fmt_id}+ba/"
+                    f"{fps_pref}"
                     f"bestvideo[{dim_filter}]+bestaudio/"
                     f"best[{dim_filter}]/best"
                 )
@@ -528,8 +585,9 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
                 approx_bytes = int(round(best["tbr"] * 1024 * duration / 8))
             if requires_merge and best_audio:
                 audio_bytes = best_audio.get("filesize") or best_audio.get("filesize_approx")
-                if not audio_bytes and duration > 0 and best_audio.get("abr"):
-                    audio_bytes = int(round(best_audio["abr"] * 1024 * duration / 8))
+                best_a_br = best_audio.get("abr") or best_audio.get("tbr")
+                if not audio_bytes and duration > 0 and best_a_br:
+                    audio_bytes = int(round(best_a_br * 1024 * duration / 8))
                 approx_bytes = (approx_bytes or 0) + (audio_bytes or 0)
 
             parsed_options.append({
@@ -544,39 +602,91 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
                 "requiresMerge": requires_merge,
                 "vcodec": best.get("vcodec"),
                 "acodec": best.get("acodec") if has_audio else (best_audio.get("acodec") if best_audio else "aac"),
-                "width": best.get("width"),
-                "height": best.get("height"),
+                "abr": int(round(best_audio.get("abr") or best_audio.get("tbr"))) if (requires_merge and best_audio and (best_audio.get("abr") or best_audio.get("tbr"))) else None,
+                "width": bw or best.get("width"),
+                "height": bh or best.get("height"),
             })
 
-    # Audio-only HQ option
+    # Ensure a 4K option is always available when video streams exist (native 4K or FFmpeg Lanczos 4K upscale)
+    has_native_4k = any(opt.get("qualityLabel") in ("8K", "4K") for opt in parsed_options)
+    best_native_video = next((opt for opt in parsed_options if opt.get("qualityLabel") != "Audio Only"), None)
+    if not has_native_4k and best_native_video:
+        parsed_options.insert(0, {
+            "formatId": best_native_video["formatId"],
+            "qualityLabel": "4K",
+            "resolution": "2160p (4K UHD · Upscaled)",
+            "ext": "mp4",
+            "fps": best_native_video.get("fps"),
+            "filesizeApprox": None,
+            "filesizeFormatted": "Upscaled via FFmpeg",
+            "hasAudio": True,
+            "requiresMerge": True,
+            "isUpscaled": True,
+            "vcodec": best_native_video.get("vcodec"),
+            "acodec": best_native_video.get("acodec"),
+            "abr": best_native_video.get("abr"),
+            "width": 2160 if is_vertical else 3840,
+            "height": 3840 if is_vertical else 2160,
+        })
+
+    # Audio-only HQ options: 320 kbps MP3 + Native AAC M4A
     if audio_candidates:
         top_a = audio_candidates[0]
+        top_a_id = str(top_a.get("format_id") or "ba/b")
+        top_a_br = top_a.get("abr") or top_a.get("tbr")
         a_bytes = top_a.get("filesize") or top_a.get("filesize_approx")
-        if not a_bytes and duration > 0 and top_a.get("abr"):
-            a_bytes = int(round(top_a["abr"] * 1024 * duration / 8))
+        if not a_bytes and duration > 0 and top_a_br:
+            a_bytes = int(round(top_a_br * 1024 * duration / 8))
 
+        mp3_bytes = int(round(320 * 1024 * duration / 8)) if duration > 0 else a_bytes
         parsed_options.append({
-            "formatId": "ba/b",
+            "formatId": f"{top_a_id}/ba/b" if top_a_id != "ba/b" else "ba/b",
             "qualityLabel": "Audio Only",
-            "resolution": f"{int(round(top_a['abr']))} kbps Audio" if top_a.get("abr") else "High Quality Audio",
+            "resolution": f"320 kbps MP3 (from {int(round(top_a_br))}k source)" if top_a_br else "320 kbps MP3 (HQ)",
             "ext": "mp3",
-            "filesizeApprox": a_bytes,
-            "filesizeFormatted": format_bytes(a_bytes),
+            "audioVariant": "mp3",
+            "filesizeApprox": mp3_bytes,
+            "filesizeFormatted": format_bytes(mp3_bytes),
             "hasAudio": True,
             "requiresMerge": False,
-            "acodec": top_a.get("acodec") or "mp3",
+            "acodec": "mp3",
+            "abr": 320,
+        })
+
+        m4a_src = best_m4a_stream or top_a
+        m4a_id = str(m4a_src.get("format_id") or "ba[ext=m4a]/ba/b")
+        m4a_br = m4a_src.get("abr") or m4a_src.get("tbr")
+        m4a_bytes = m4a_src.get("filesize") or m4a_src.get("filesize_approx")
+        if not m4a_bytes and duration > 0 and m4a_br:
+            m4a_bytes = int(round(m4a_br * 1024 * duration / 8))
+
+        parsed_options.append({
+            "formatId": f"{m4a_id}/ba[ext=m4a]/ba/b",
+            "qualityLabel": "Audio Only",
+            "resolution": f"{int(round(m4a_br))} kbps AAC M4A (Native)" if m4a_br else "Original AAC M4A",
+            "ext": "m4a",
+            "audioVariant": "m4a",
+            "filesizeApprox": m4a_bytes,
+            "filesizeFormatted": format_bytes(m4a_bytes),
+            "hasAudio": True,
+            "requiresMerge": False,
+            "acodec": m4a_src.get("acodec") or "aac",
+            "abr": int(round(m4a_br)) if m4a_br else None,
         })
 
     # Fallback if no specific resolution matched
     video_candidates = [f for f in raw_formats if f.get("vcodec") != "none"]
     if not parsed_options and video_candidates:
-        best_v = video_candidates[-1]
+        video_candidates.sort(key=lambda f: score_video_stream(f, 0), reverse=True)
+        best_v = video_candidates[0]
         has_audio = best_v.get("acodec") not in (None, "none")
         v_bytes = best_v.get("filesize") or best_v.get("filesize_approx")
-        w_val = best_v.get("width")
-        h_val = best_v.get("height")
-        parsed_options.append({
-            "formatId": str(best_v.get("format_id") or "best"),
+        w_val, h_val = parse_dimensions(best_v)
+        raw_v_id = str(best_v.get("format_id") or "best")
+        best_a_id = str(best_audio.get("format_id")) if (best_audio and best_audio.get("format_id")) else ""
+        fmt_id = f"{raw_v_id}+{best_a_id}/{raw_v_id}+ba/best" if (not has_audio and best_a_id) else raw_v_id
+        parsed_options.insert(0, {
+            "formatId": fmt_id,
             "qualityLabel": "Best",
             "resolution": f"{w_val}×{h_val}" if (w_val and h_val) else "Best Available",
             "ext": "mp4",
@@ -587,8 +697,8 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
             "requiresMerge": not has_audio,
             "vcodec": best_v.get("vcodec"),
             "acodec": best_v.get("acodec") if has_audio else (best_audio.get("acodec") if best_audio else "aac"),
-            "width": w_val,
-            "height": h_val,
+            "width": w_val or best_v.get("width"),
+            "height": h_val or best_v.get("height"),
         })
 
     return {
@@ -662,7 +772,10 @@ def run_download_worker(job_id: str, clean_title: str):
     # Audio or Video options
     if job.get("ext") == "mp3":
         audio_fmt = job.get("formatId") if job.get("formatId") and job.get("formatId") != "ba/b" else "ba/b"
-        args.extend(["-f", audio_fmt, "-x", "--audio-format", "mp3", "--audio-quality", "0"])
+        args.extend(["-f", audio_fmt, "-x", "--audio-format", "mp3", "--audio-quality", "320K"])
+    elif job.get("ext") == "m4a":
+        audio_fmt = job.get("formatId") if job.get("formatId") else "ba[ext=m4a]/ba/b"
+        args.extend(["-f", audio_fmt, "-x", "--audio-format", "m4a", "--audio-quality", "0"])
     else:
         video_fmt = job.get("formatId") if job.get("formatId") else "bestvideo+bestaudio/best"
         target_ext = job.get("ext") or "mp4"
@@ -759,6 +872,78 @@ def run_download_worker(job_id: str, clean_title: str):
             final_file = candidates[0] if candidates else None
 
             if final_file and final_file.exists():
+                if job.get("upscale4k"):
+                    if not ffmpeg_exe:
+                        with JOBS_LOCK:
+                            job["status"] = "failed"
+                            job["errorMessage"] = "FFmpeg is required for 4K upscaling."
+                        cleanup_job_files(job_id)
+                        return
+
+                    with JOBS_LOCK:
+                        job["status"] = "merging"
+                        job["percent"] = 100.0
+                        job["speed"] = "Upscaling to 4K UHD (FFmpeg)..."
+                        job["eta"] = "Encoding"
+
+                    upscaled_file = TEMP_STORAGE_DIR / f"{job_id}_{clean_title[:44]}_4K.mp4"
+                    scale_filter = (
+                        "scale=2160:-2:flags=lanczos"
+                        if job.get("isVertical")
+                        else "scale=-2:2160:flags=lanczos"
+                    )
+                    ff_proc = subprocess.Popen(
+                        [
+                            ffmpeg_exe,
+                            "-y",
+                            "-i",
+                            str(final_file),
+                            "-vf",
+                            scale_filter,
+                            "-c:v",
+                            "libx264",
+                            "-preset",
+                            "fast",
+                            "-crf",
+                            "18",
+                            "-pix_fmt",
+                            "yuv420p",
+                            "-c:a",
+                            "copy",
+                            "-movflags",
+                            "+faststart",
+                            str(upscaled_file),
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                    )
+                    with JOBS_LOCK:
+                        PROCESSES[job_id] = ff_proc
+                    _, ff_err = ff_proc.communicate()
+                    with JOBS_LOCK:
+                        PROCESSES.pop(job_id, None)
+
+                    if job.get("status") == "cancelled":
+                        cleanup_job_files(job_id)
+                        return
+
+                    if ff_proc.returncode == 0 and upscaled_file.exists() and upscaled_file.stat().st_size > 0:
+                        try:
+                            final_file.unlink(missing_ok=True)
+                        except Exception:
+                            pass
+                        final_file = upscaled_file
+                    else:
+                        err_lines = [l for l in (ff_err or "").splitlines() if l.strip()]
+                        with JOBS_LOCK:
+                            job["status"] = "failed"
+                            job["errorMessage"] = err_lines[-1] if err_lines else "FFmpeg 4K upscaling failed."
+                        cleanup_job_files(job_id)
+                        return
+
                 file_size = final_file.stat().st_size
                 if file_size > 0:
                     with JOBS_LOCK:
@@ -840,6 +1025,8 @@ def start_download_endpoint(payload: StartDownloadRequest):
         "downloadedBytes": 0,
         "totalBytes": 0,
         "createdAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "upscale4k": bool(payload.upscale4k),
+        "isVertical": bool(payload.isVertical),
     }
 
     with JOBS_LOCK:

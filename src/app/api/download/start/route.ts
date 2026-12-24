@@ -14,7 +14,7 @@ export const maxDuration = 60;
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { url, title, thumbnail, formatId, ext, quality, uploader, duration } = body;
+    const { url, title, thumbnail, formatId, ext, quality, uploader, duration, upscale4k, isVertical } = body;
 
     const validation = validateAndNormalizeUrl(url);
     if (!validation.valid || !validation.url) {
@@ -59,6 +59,8 @@ export async function POST(req: NextRequest) {
             quality: cleanQuality,
             uploader,
             duration,
+            upscale4k: Boolean(upscale4k),
+            isVertical: Boolean(isVertical),
           }),
           signal: AbortSignal.timeout(30000),
         });
@@ -112,6 +114,8 @@ export async function POST(req: NextRequest) {
       quality: cleanQuality,
       uploader,
       duration,
+      upscale4k: Boolean(upscale4k),
+      isVertical: Boolean(isVertical),
     });
 
     return NextResponse.json({

@@ -1,4 +1,5 @@
 export type QualityLabel =
+  | '8K'
   | '4K'
   | '2K'
   | '1080p'
@@ -21,8 +22,11 @@ export interface VideoFormatOption {
   requiresMerge: boolean;
   vcodec?: string;
   acodec?: string;
+  abr?: number;
   width?: number;
   height?: number;
+  audioVariant?: 'mp3' | 'm4a';
+  isUpscaled?: boolean;
 }
 
 export interface VideoMetadata {
@@ -70,6 +74,8 @@ export interface DownloadJob {
   errorMessage?: string;
   createdAt: string;
   completedAt?: string;
+  upscale4k?: boolean;
+  isVertical?: boolean;
 }
 
 export interface DownloadHistoryItem {

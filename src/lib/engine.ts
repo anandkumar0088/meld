@@ -507,6 +507,54 @@ function isStoryboardFormat(f: RawYtDlpFormat): boolean {
   return f.ext === 'mhtml' || f.protocol === 'mhtml' || f.vcodec === 'images';
 }
 
+function parseDimensions(f: RawYtDlpFormat): { w: number; h: number } {
+  let w = f.width || 0;
+  let h = f.height || 0;
+  if ((!w || !h) && f.resolution) {
+    const match = /^(\d+)x(\d+)$/i.exec(f.resolution.trim());
+    if (match) {
+      w = w || parseInt(match[1], 10);
+      h = h || parseInt(match[2], 10);
+    }
+  }
+  return { w, h };
+}
+
+function compareAudioStreams(a: RawYtDlpFormat, b: RawYtDlpFormat): number {
+  const isDrcA = (a.format_id || '').toLowerCase().includes('drc') ? 1 : 0;
+  const isDrcB = (b.format_id || '').toLowerCase().includes('drc') ? 1 : 0;
+  if (isDrcA !== isDrcB) return isDrcA - isDrcB;
+  const brA = a.abr || a.tbr || 0;
+  const brB = b.abr || b.tbr || 0;
+  if (brA !== brB) return brB - brA;
+  return (b.ext === 'm4a' ? 1 : 0) - (a.ext === 'm4a' ? 1 : 0);
+}
+
+function compareVideoStreams(
+  a: { fmt: RawYtDlpFormat; edge: number },
+  b: { fmt: RawYtDlpFormat; edge: number }
+): number {
+  const fpsA = a.fmt.fps || 0;
+  const fpsB = b.fmt.fps || 0;
+  const highFpsA = fpsA >= 50 ? 1 : 0;
+  const highFpsB = fpsB >= 50 ? 1 : 0;
+  if (highFpsA !== highFpsB) return highFpsB - highFpsA;
+  if (fpsA !== fpsB) return fpsB - fpsA;
+  if (a.edge !== b.edge) return b.edge - a.edge;
+  const dimA = parseDimensions(a.fmt);
+  const dimB = parseDimensions(b.fmt);
+  const pxA = dimA.w * dimA.h;
+  const pxB = dimB.w * dimB.h;
+  if (pxA !== pxB) return pxB - pxA;
+  const directA = (a.fmt.protocol || '').toLowerCase().includes('m3u8') ? 0 : 1;
+  const directB = (b.fmt.protocol || '').toLowerCase().includes('m3u8') ? 0 : 1;
+  if (directA !== directB) return directB - directA;
+  const brA = a.fmt.tbr || a.fmt.vbr || 0;
+  const brB = b.fmt.tbr || b.fmt.vbr || 0;
+  if (brA !== brB) return brB - brA;
+  return (b.fmt.ext === 'mp4' ? 1 : 0) - (a.fmt.ext === 'mp4' ? 1 : 0);
+}
+
 export function processRawMetadata(raw: RawYtDlpOutput, originalUrl: string): VideoMetadata {
   const duration = raw.duration || 0;
   const isVertical =
@@ -518,7 +566,6 @@ export function processRawMetadata(raw: RawYtDlpOutput, originalUrl: string): Vi
 
   let rawFormats: RawYtDlpFormat[] = (raw.formats || []).filter((f) => !isStoryboardFormat(f));
 
-  // Handle single-format direct media URLs where yt-dlp omits `formats`
   if (rawFormats.length === 0 && raw.url) {
     rawFormats = [
       {
@@ -542,66 +589,65 @@ export function processRawMetadata(raw: RawYtDlpOutput, originalUrl: string): Vi
   const qualityTargets: Array<{
     label: QualityLabel;
     dimCap: number;
-    minHeight: number;
-    maxHeight: number;
     name: string;
   }> = [
-    { label: '4K', dimCap: 2160, minHeight: 2160, maxHeight: 99999, name: '2160p (4K UHD)' },
-    { label: '2K', dimCap: 1440, minHeight: 1440, maxHeight: 2160, name: '1440p (2K QHD)' },
-    { label: '1080p', dimCap: 1080, minHeight: 1080, maxHeight: 1440, name: '1080p (Full HD)' },
-    { label: '720p', dimCap: 720, minHeight: 720, maxHeight: 1080, name: '720p (HD)' },
-    { label: '480p', dimCap: 480, minHeight: 480, maxHeight: 720, name: '480p (SD)' },
-    { label: '360p', dimCap: 360, minHeight: 360, maxHeight: 480, name: '360p (Data Saver)' },
-    { label: '240p', dimCap: 240, minHeight: 144, maxHeight: 360, name: '240p (Low)' },
+    { label: '8K', dimCap: 4320, name: '4320p (8K UHD)' },
+    { label: '4K', dimCap: 2160, name: '2160p (4K UHD)' },
+    { label: '2K', dimCap: 1440, name: '1440p (2K QHD)' },
+    { label: '1080p', dimCap: 1080, name: '1080p (Full HD)' },
+    { label: '720p', dimCap: 720, name: '720p (HD)' },
+    { label: '480p', dimCap: 480, name: '480p (SD)' },
+    { label: '360p', dimCap: 360, name: '360p (Data Saver)' },
+    { label: '240p', dimCap: 240, name: '240p (Low)' },
   ];
 
   const audioCandidates = rawFormats.filter(
     (f) => f.vcodec === 'none' && f.acodec && f.acodec !== 'none'
   );
-  const bestAudio = [...audioCandidates].sort((a, b) => (b.abr || 0) - (a.abr || 0))[0];
+  const sortedAudio = [...audioCandidates].sort(compareAudioStreams);
+  const bestAudio = sortedAudio[0];
+  const bestM4a = sortedAudio.find(
+    (f) => f.ext === 'm4a' || (f.acodec || '').startsWith('mp4a')
+  );
 
   for (const target of qualityTargets) {
-    const matchingStreams = rawFormats.filter((f) => {
-      if (f.vcodec === 'none') return false;
-      const h = f.height || 0;
-      const w = f.width || 0;
-      // For vertical video, short edge is width (e.g. 1080x1920 -> 1080p)
+    const matchingStreams: Array<{ fmt: RawYtDlpFormat; edge: number }> = [];
+
+    for (const f of rawFormats) {
+      if (f.vcodec === 'none') continue;
+      const { w, h } = parseDimensions(f);
       const qualityEdge = isVertical && w > 0 && h > 0 ? Math.min(h, w) : h;
       const note = (f.format_note || '').toLowerCase();
       const res = (f.resolution || '').toLowerCase();
 
-      if (target.label === '4K') {
-        return qualityEdge >= 2160 || w >= 3840 || note.includes('2160p') || note.includes('4k') || res.includes('3840x');
+      let matched = false;
+      if (target.label === '8K') {
+        matched = qualityEdge >= 4320 || w >= 7680 || note.includes('4320p') || note.includes('8k') || res.includes('7680x');
+      } else if (target.label === '4K') {
+        matched = (qualityEdge >= 2160 && qualityEdge < 4320) || (w >= 3840 && w < 7680 && !isVertical) || note.includes('2160p') || note.includes('4k') || res.includes('3840x');
+      } else if (target.label === '2K') {
+        matched = (qualityEdge >= 1440 && qualityEdge < 2160) || (w >= 2560 && w < 3840 && !isVertical) || note.includes('1440p') || note.includes('2k');
+      } else if (target.label === '1080p') {
+        matched = (qualityEdge >= 1080 && qualityEdge < 1440) || (w >= 1920 && w < 2560 && !isVertical) || note.includes('1080p') || note.includes('fhd');
+      } else if (target.label === '720p') {
+        matched = (qualityEdge >= 720 && qualityEdge < 1080) || (w >= 1280 && w < 1920 && !isVertical) || note.includes('720p');
+      } else if (target.label === '480p') {
+        matched = (qualityEdge >= 480 && qualityEdge < 720) || note.includes('480p');
+      } else if (target.label === '360p') {
+        matched = (qualityEdge >= 360 && qualityEdge < 480) || note.includes('360p');
+      } else if (target.label === '240p') {
+        matched = qualityEdge >= 144 && qualityEdge < 360;
       }
-      if (target.label === '2K') {
-        return (qualityEdge >= 1440 && qualityEdge < 2160) || (w >= 2560 && w < 3840 && !isVertical) || note.includes('1440p') || note.includes('2k');
+
+      if (matched) {
+        matchingStreams.push({ fmt: f, edge: qualityEdge });
       }
-      if (target.label === '1080p') {
-        return (qualityEdge >= 1080 && qualityEdge < 1440) || (w >= 1920 && w < 2560 && !isVertical) || note.includes('1080p') || note.includes('fhd');
-      }
-      if (target.label === '720p') {
-        return (qualityEdge >= 720 && qualityEdge < 1080) || (w >= 1280 && w < 1920 && !isVertical) || note.includes('720p');
-      }
-      if (target.label === '480p') {
-        return (qualityEdge >= 480 && qualityEdge < 720) || note.includes('480p');
-      }
-      if (target.label === '360p') {
-        return (qualityEdge >= 360 && qualityEdge < 480) || note.includes('360p');
-      }
-      if (target.label === '240p') {
-        return qualityEdge >= 144 && qualityEdge < 360;
-      }
-      return false;
-    });
+    }
 
     if (matchingStreams.length > 0) {
-      // Prefer mp4/H.264 compatibility when bitrates are close, otherwise highest bitrate
-      matchingStreams.sort((a, b) => {
-        const scoreA = (a.tbr || a.vbr || 0) + (a.ext === 'mp4' ? 50 : 0);
-        const scoreB = (b.tbr || b.vbr || 0) + (b.ext === 'mp4' ? 50 : 0);
-        return scoreB - scoreA;
-      });
-      const best = matchingStreams[0];
+      matchingStreams.sort(compareVideoStreams);
+      const best = matchingStreams[0].fmt;
+      const { w: bw, h: bh } = parseDimensions(best);
 
       const hasAudio = Boolean(best.acodec && best.acodec !== 'none');
       const requiresMerge = !hasAudio;
@@ -610,7 +656,9 @@ export function processRawMetadata(raw: RawYtDlpOutput, originalUrl: string): Vi
       let formatId = rawId;
       if (requiresMerge) {
         const dimFilter = isVertical ? `width<=${target.dimCap}` : `height<=${target.dimCap}`;
-        formatId = `${rawId}+140/${rawId}+ba/bestvideo[${dimFilter}]+bestaudio/best[${dimFilter}]/best`;
+        const fpsPref = (best.fps || 0) >= 50 ? `bestvideo[${dimFilter}][fps>=50]+bestaudio/` : '';
+        const bestAudioId = bestAudio?.format_id ? `${rawId}+${bestAudio.format_id}/` : '';
+        formatId = `${bestAudioId}${rawId}+ba/${fpsPref}bestvideo[${dimFilter}]+bestaudio/best[${dimFilter}]/best`;
       }
 
       let approxBytes = best.filesize || best.filesize_approx;
@@ -618,13 +666,15 @@ export function processRawMetadata(raw: RawYtDlpOutput, originalUrl: string): Vi
         approxBytes = Math.round((best.tbr * 1024 * duration) / 8);
       }
       if (requiresMerge && bestAudio) {
+        const bestABr = bestAudio.abr || bestAudio.tbr;
         const audioBytes =
           bestAudio.filesize ||
           bestAudio.filesize_approx ||
-          (bestAudio.abr ? Math.round((bestAudio.abr * 1024 * duration) / 8) : 0);
+          (bestABr ? Math.round((bestABr * 1024 * duration) / 8) : 0);
         approxBytes = (approxBytes || 0) + audioBytes;
       }
 
+      const mergedAbr = bestAudio ? (bestAudio.abr || bestAudio.tbr) : undefined;
       parsedOptions.push({
         formatId,
         qualityLabel: target.label,
@@ -637,8 +687,9 @@ export function processRawMetadata(raw: RawYtDlpOutput, originalUrl: string): Vi
         requiresMerge,
         vcodec: best.vcodec,
         acodec: hasAudio ? best.acodec : bestAudio?.acodec || 'aac',
-        width: best.width,
-        height: best.height,
+        abr: requiresMerge && mergedAbr ? Math.round(mergedAbr) : undefined,
+        width: bw || best.width,
+        height: bh || best.height,
       });
     }
   }
@@ -646,13 +697,19 @@ export function processRawMetadata(raw: RawYtDlpOutput, originalUrl: string): Vi
   // Fallback for video formats without height metadata
   const videoCandidates = rawFormats.filter((f) => f.vcodec !== 'none');
   if (parsedOptions.length === 0 && videoCandidates.length > 0) {
-    const best = videoCandidates[videoCandidates.length - 1];
+    const sortedV = [...videoCandidates]
+      .map((fmt) => ({ fmt, edge: 0 }))
+      .sort(compareVideoStreams);
+    const best = sortedV[0].fmt;
+    const { w: bw, h: bh } = parseDimensions(best);
     const hasAudio = Boolean(best.acodec && best.acodec !== 'none');
     const approxBytes = best.filesize || best.filesize_approx;
+    const rawId = best.format_id || 'b';
+    const formatId = !hasAudio && bestAudio?.format_id ? `${rawId}+${bestAudio.format_id}/${rawId}+ba/best` : rawId;
     parsedOptions.push({
-      formatId: best.format_id || 'b',
+      formatId,
       qualityLabel: 'Best',
-      resolution: best.width && best.height ? `${best.width}×${best.height}` : 'Best Available',
+      resolution: bw && bh ? `${bw}×${bh}` : 'Best Available',
       ext: 'mp4',
       fps: best.fps,
       filesizeApprox: approxBytes || undefined,
@@ -661,29 +718,77 @@ export function processRawMetadata(raw: RawYtDlpOutput, originalUrl: string): Vi
       requiresMerge: !hasAudio,
       vcodec: best.vcodec,
       acodec: hasAudio ? best.acodec : bestAudio?.acodec || 'aac',
-      width: best.width,
-      height: best.height,
+      width: bw || best.width,
+      height: bh || best.height,
     });
   }
 
-  // Audio-Only option (MP3)
-  if (audioCandidates.length > 0) {
-    const topAudio = bestAudio;
-    let audioBytes = topAudio.filesize || topAudio.filesize_approx;
-    if (!audioBytes && duration > 0 && topAudio.abr) {
-      audioBytes = Math.round((topAudio.abr * 1024 * duration) / 8);
+  // Ensure a 4K option is always available when video streams exist (native 4K or FFmpeg Lanczos 4K upscale)
+  const hasNative4k = parsedOptions.some((opt) => opt.qualityLabel === '8K' || opt.qualityLabel === '4K');
+  const bestNativeVideo = parsedOptions.find((opt) => opt.qualityLabel !== 'Audio Only');
+  if (!hasNative4k && bestNativeVideo) {
+    parsedOptions.unshift({
+      formatId: bestNativeVideo.formatId,
+      qualityLabel: '4K',
+      resolution: '2160p (4K UHD · Upscaled)',
+      ext: 'mp4',
+      fps: bestNativeVideo.fps,
+      filesizeApprox: undefined,
+      filesizeFormatted: 'Upscaled via FFmpeg',
+      hasAudio: true,
+      requiresMerge: true,
+      isUpscaled: true,
+      vcodec: bestNativeVideo.vcodec,
+      acodec: bestNativeVideo.acodec,
+      abr: bestNativeVideo.abr,
+      width: isVertical ? 2160 : 3840,
+      height: isVertical ? 3840 : 2160,
+    });
+  }
+
+  // High-bitrate Audio Options: 320 kbps MP3 + Native AAC M4A
+  if (bestAudio) {
+    const topABr = bestAudio.abr || bestAudio.tbr;
+    const topAId = bestAudio.format_id || 'ba/b';
+    let audioBytes = bestAudio.filesize || bestAudio.filesize_approx;
+    if (!audioBytes && duration > 0 && topABr) {
+      audioBytes = Math.round((topABr * 1024 * duration) / 8);
     }
 
+    const mp3EstBytes = duration > 0 ? Math.round((320 * 1024 * duration) / 8) : audioBytes;
     parsedOptions.push({
-      formatId: 'ba/b',
+      formatId: topAId !== 'ba/b' ? `${topAId}/ba/b` : 'ba/b',
       qualityLabel: 'Audio Only',
-      resolution: topAudio.abr ? `${Math.round(topAudio.abr)} kbps Audio` : 'High Quality Audio',
+      resolution: topABr ? `320 kbps MP3 (from ${Math.round(topABr)}k source)` : '320 kbps MP3 (HQ)',
       ext: 'mp3',
-      filesizeApprox: audioBytes || undefined,
-      filesizeFormatted: formatBytes(audioBytes),
+      audioVariant: 'mp3',
+      filesizeApprox: mp3EstBytes || undefined,
+      filesizeFormatted: formatBytes(mp3EstBytes),
       hasAudio: true,
       requiresMerge: false,
-      acodec: topAudio.acodec || 'mp3',
+      acodec: 'mp3',
+      abr: 320,
+    });
+
+    const m4aSrc = bestM4a || bestAudio;
+    const m4aBr = m4aSrc.abr || m4aSrc.tbr;
+    const m4aId = m4aSrc.format_id || 'ba[ext=m4a]/ba/b';
+    let m4aBytes = m4aSrc.filesize || m4aSrc.filesize_approx;
+    if (!m4aBytes && duration > 0 && m4aBr) {
+      m4aBytes = Math.round((m4aBr * 1024 * duration) / 8);
+    }
+    parsedOptions.push({
+      formatId: `${m4aId}/ba[ext=m4a]/ba/b`,
+      qualityLabel: 'Audio Only',
+      resolution: m4aBr ? `${Math.round(m4aBr)} kbps AAC M4A (Native)` : 'Original AAC M4A',
+      ext: 'm4a',
+      audioVariant: 'm4a',
+      filesizeApprox: m4aBytes || undefined,
+      filesizeFormatted: formatBytes(m4aBytes),
+      hasAudio: true,
+      requiresMerge: false,
+      acodec: m4aSrc.acodec || 'aac',
+      abr: m4aBr ? Math.round(m4aBr) : undefined,
     });
   }
 

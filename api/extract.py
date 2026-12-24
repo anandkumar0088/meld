@@ -77,6 +77,56 @@ def is_storyboard_format(fmt):
     )
 
 
+def parse_dimensions(fmt):
+    w = fmt.get('width') or 0
+    h = fmt.get('height') or 0
+    if (not w or not h) and fmt.get('resolution'):
+        m = re.match(r'^(\d+)x(\d+)$', str(fmt.get('resolution')).strip().lower())
+        if m:
+            w = w or int(m.group(1))
+            h = h or int(m.group(2))
+    return w, h
+
+
+def score_audio_stream(fmt):
+    fmt_id = str(fmt.get('format_id') or '').lower()
+    note = str(fmt.get('format_note') or '').lower()
+    # Prefer original non-DRC, non-dubbed streams with highest bitrate & sample rate
+    not_drc = 0 if ('drc' in fmt_id or 'drc' in note) else 1
+    lang_pref = fmt.get('language_preference')
+    primary_lang = 1 if (lang_pref is None or lang_pref >= 0) else 0
+    bitrate = fmt.get('abr') or fmt.get('tbr') or 0
+    sample_rate = fmt.get('asr') or 0
+    channels = fmt.get('audio_channels') or 2
+    return (primary_lang, not_drc, bitrate, sample_rate, channels)
+
+
+def score_video_stream(fmt, quality_edge):
+    fps = fmt.get('fps') or 0
+    high_fps = 1 if fps >= 50 else 0
+    w, h = parse_dimensions(fmt)
+    pixels = w * h
+    protocol = str(fmt.get('protocol') or '').lower()
+    is_direct_https = 0 if 'm3u8' in protocol else 1
+    bitrate = fmt.get('tbr') or fmt.get('vbr') or 0
+    is_mp4_compat = 1 if fmt.get('ext') == 'mp4' else 0
+    # Prioritize 60fps+ high frame rates, then resolution, then direct HTTPS over HLS, then bitrate
+    return (high_fps, fps, quality_edge, pixels, is_direct_https, bitrate, is_mp4_compat)
+
+
+def has_playable_formats(raw):
+    if not raw:
+        return False
+    if raw.get('url'):
+        return True
+    for f in (raw.get('formats') or []):
+        if is_storyboard_format(f):
+            continue
+        if f.get('vcodec') != 'none' or f.get('acodec') not in (None, 'none'):
+            return True
+    return False
+
+
 def map_raw_to_metadata(raw, video_url):
     duration = raw.get('duration') or 0
     width = raw.get('width') or 0
@@ -113,6 +163,7 @@ def map_raw_to_metadata(raw, video_url):
         }]
 
     quality_targets = [
+        {'label': '8K', 'dim_cap': 4320, 'name': '4320p (8K UHD)'},
         {'label': '4K', 'dim_cap': 2160, 'name': '2160p (4K UHD)'},
         {'label': '2K', 'dim_cap': 1440, 'name': '1440p (2K QHD)'},
         {'label': '1080p', 'dim_cap': 1080, 'name': '1080p (Full HD)'},
@@ -126,8 +177,13 @@ def map_raw_to_metadata(raw, video_url):
         f for f in raw_formats
         if f.get('vcodec') == 'none' and f.get('acodec') not in (None, 'none')
     ]
-    best_audio = sorted(audio_candidates, key=lambda f: f.get('abr') or 0, reverse=True)
+    best_audio = sorted(audio_candidates, key=score_audio_stream, reverse=True)
     best_audio_stream = best_audio[0] if best_audio else None
+    best_m4a_candidates = [
+        f for f in best_audio
+        if f.get('ext') == 'm4a' or str(f.get('acodec') or '').startswith('mp4a')
+    ]
+    best_m4a_stream = best_m4a_candidates[0] if best_m4a_candidates else None
 
     parsed_options = []
 
@@ -136,42 +192,40 @@ def map_raw_to_metadata(raw, video_url):
         for f in raw_formats:
             if f.get('vcodec') == 'none':
                 continue
-            h = f.get('height') or 0
-            w = f.get('width') or 0
+            w, h = parse_dimensions(f)
             # For vertical videos, short edge determines resolution tier (e.g. 1080x1920 -> 1080p)
             quality_edge = min(h, w) if (is_vertical and h > 0 and w > 0) else h
             note = (f.get('format_note') or '').lower()
             res = (f.get('resolution') or '').lower()
 
-            if target['label'] == '4K':
-                if quality_edge >= 2160 or w >= 3840 or '2160p' in note or '4k' in note or '3840x' in res:
-                    matching.append(f)
+            matched = False
+            if target['label'] == '8K':
+                matched = quality_edge >= 4320 or w >= 7680 or '4320p' in note or '8k' in note or '7680x' in res
+            elif target['label'] == '4K':
+                matched = (2160 <= quality_edge < 4320) or (3840 <= w < 7680 and not is_vertical) or '2160p' in note or '4k' in note or '3840x' in res
             elif target['label'] == '2K':
-                if (1440 <= quality_edge < 2160) or (2560 <= w < 3840 and not is_vertical) or '1440p' in note or '2k' in note:
-                    matching.append(f)
+                matched = (1440 <= quality_edge < 2160) or (2560 <= w < 3840 and not is_vertical) or '1440p' in note or '2k' in note
             elif target['label'] == '1080p':
-                if (1080 <= quality_edge < 1440) or (1920 <= w < 2560 and not is_vertical) or '1080p' in note or 'fhd' in note:
-                    matching.append(f)
+                matched = (1080 <= quality_edge < 1440) or (1920 <= w < 2560 and not is_vertical) or '1080p' in note or 'fhd' in note
             elif target['label'] == '720p':
-                if (720 <= quality_edge < 1080) or (1280 <= w < 1920 and not is_vertical) or '720p' in note:
-                    matching.append(f)
+                matched = (720 <= quality_edge < 1080) or (1280 <= w < 1920 and not is_vertical) or '720p' in note
             elif target['label'] == '480p':
-                if (480 <= quality_edge < 720) or '480p' in note:
-                    matching.append(f)
+                matched = (480 <= quality_edge < 720) or '480p' in note
             elif target['label'] == '360p':
-                if (360 <= quality_edge < 480) or '360p' in note:
-                    matching.append(f)
+                matched = (360 <= quality_edge < 480) or '360p' in note
             elif target['label'] == '240p':
-                if 144 <= quality_edge < 360:
-                    matching.append(f)
+                matched = 144 <= quality_edge < 360
+
+            if matched:
+                matching.append((f, quality_edge))
 
         if matching:
-            # Prefer MP4 container compatibility when bitrates are close
-            best_match = sorted(
-                matching,
-                key=lambda f: ((f.get('tbr') or f.get('vbr') or 0) + (50 if f.get('ext') == 'mp4' else 0)),
+            matching.sort(
+                key=lambda item: score_video_stream(item[0], item[1]),
                 reverse=True
-            )[0]
+            )
+            best_match, _ = matching[0]
+            bw, bh = parse_dimensions(best_match)
 
             has_audio = best_match.get('acodec') not in (None, 'none')
             requires_merge = not has_audio
@@ -179,9 +233,13 @@ def map_raw_to_metadata(raw, video_url):
             raw_format_id = str(best_match.get('format_id') or 'best')
             if requires_merge:
                 dim_filter = f"width<={target['dim_cap']}" if is_vertical else f"height<={target['dim_cap']}"
+                fps_pref = f"bestvideo[{dim_filter}][fps>=50]+bestaudio/" if (best_match.get('fps') or 0) >= 50 else ""
+                best_audio_id = str(best_audio_stream.get('format_id')) if (best_audio_stream and best_audio_stream.get('format_id')) else ''
+                audio_pair = f"{raw_format_id}+{best_audio_id}/" if best_audio_id else ""
                 format_id = (
-                    f"{raw_format_id}+140/"
+                    f"{audio_pair}"
                     f"{raw_format_id}+ba/"
+                    f"{fps_pref}"
                     f"bestvideo[{dim_filter}]+bestaudio/"
                     f"best[{dim_filter}]/best"
                 )
@@ -195,8 +253,9 @@ def map_raw_to_metadata(raw, video_url):
             audio_size = 0
             if requires_merge and best_audio_stream:
                 audio_size = best_audio_stream.get('filesize') or best_audio_stream.get('filesize_approx') or 0
-                if not audio_size and duration > 0 and best_audio_stream.get('abr'):
-                    audio_size = int((best_audio_stream['abr'] * 1024 * duration) / 8)
+                best_a_br = best_audio_stream.get('abr') or best_audio_stream.get('tbr')
+                if not audio_size and duration > 0 and best_a_br:
+                    audio_size = int((best_a_br * 1024 * duration) / 8)
 
             total_size = video_size + audio_size
 
@@ -213,20 +272,24 @@ def map_raw_to_metadata(raw, video_url):
                 'requiresMerge': requires_merge,
                 'vcodec': best_match.get('vcodec'),
                 'acodec': best_match.get('acodec') if has_audio else (best_audio_stream.get('acodec') if best_audio_stream else 'aac'),
-                'width': best_match.get('width'),
-                'height': best_match.get('height'),
+                'abr': int(round(best_audio_stream.get('abr') or best_audio_stream.get('tbr'))) if (requires_merge and best_audio_stream and (best_audio_stream.get('abr') or best_audio_stream.get('tbr'))) else None,
+                'width': bw or best_match.get('width'),
+                'height': bh or best_match.get('height'),
             })
 
     # Fallback if video streams exist without standard height metadata
     video_candidates = [f for f in raw_formats if f.get('vcodec') != 'none']
     if not parsed_options and video_candidates:
-        best_v = video_candidates[-1]
+        video_candidates.sort(key=lambda f: score_video_stream(f, 0), reverse=True)
+        best_v = video_candidates[0]
         has_audio = best_v.get('acodec') not in (None, 'none')
         v_size = best_v.get('filesize') or best_v.get('filesize_approx') or 0
-        w_val = best_v.get('width')
-        h_val = best_v.get('height')
+        w_val, h_val = parse_dimensions(best_v)
+        raw_v_id = str(best_v.get('format_id') or 'b')
+        best_audio_id = str(best_audio_stream.get('format_id')) if (best_audio_stream and best_audio_stream.get('format_id')) else ''
+        fmt_id = f"{raw_v_id}+{best_audio_id}/{raw_v_id}+ba/best" if (not has_audio and best_audio_id) else raw_v_id
         parsed_options.append({
-            'formatId': str(best_v.get('format_id') or 'b'),
+            'formatId': fmt_id,
             'qualityLabel': 'Best',
             'resolution': f"{w_val}×{h_val}" if (w_val and h_val) else 'Best Available',
             'ext': 'mp4',
@@ -237,27 +300,78 @@ def map_raw_to_metadata(raw, video_url):
             'requiresMerge': not has_audio,
             'vcodec': best_v.get('vcodec'),
             'acodec': best_v.get('acodec') if has_audio else (best_audio_stream.get('acodec') if best_audio_stream else 'aac'),
-            'width': w_val,
-            'height': h_val,
+            'width': w_val or best_v.get('width'),
+            'height': h_val or best_v.get('height'),
         })
 
-    # Audio option
-    if best_audio_stream:
-        a_size = best_audio_stream.get('filesize') or best_audio_stream.get('filesize_approx') or 0
-        if not a_size and duration > 0 and best_audio_stream.get('abr'):
-            a_size = int((best_audio_stream['abr'] * 1024 * duration) / 8)
+    # Ensure a 4K option is always available when video streams exist (native 4K or FFmpeg Lanczos 4K upscale)
+    has_native_4k = any(opt.get('qualityLabel') in ('8K', '4K') for opt in parsed_options)
+    best_native_video = next((opt for opt in parsed_options if opt.get('qualityLabel') != 'Audio Only'), None)
+    if not has_native_4k and best_native_video:
+        upscale_opt = {
+            'formatId': best_native_video['formatId'],
+            'qualityLabel': '4K',
+            'resolution': '2160p (4K UHD · Upscaled)',
+            'ext': 'mp4',
+            'fps': best_native_video.get('fps'),
+            'filesizeApprox': None,
+            'filesizeFormatted': 'Upscaled via FFmpeg',
+            'filesize': None,
+            'hasAudio': True,
+            'requiresMerge': True,
+            'isUpscaled': True,
+            'vcodec': best_native_video.get('vcodec'),
+            'acodec': best_native_video.get('acodec'),
+            'abr': best_native_video.get('abr'),
+            'width': 2160 if is_vertical else 3840,
+            'height': 3840 if is_vertical else 2160,
+        }
+        parsed_options.insert(0, upscale_opt)
 
+    # High-bitrate Audio Options: 320 kbps MP3 + Native/M4A Best Audio
+    if best_audio_stream:
+        best_a_id = str(best_audio_stream.get('format_id') or 'ba/b')
+        best_a_br = best_audio_stream.get('abr') or best_audio_stream.get('tbr')
+        a_size = best_audio_stream.get('filesize') or best_audio_stream.get('filesize_approx') or 0
+        if not a_size and duration > 0 and best_a_br:
+            a_size = int((best_a_br * 1024 * duration) / 8)
+
+        mp3_est_size = int((320 * 1024 * duration) / 8) if duration > 0 else a_size
         parsed_options.append({
-            'formatId': 'ba/b',
+            'formatId': f"{best_a_id}/ba/b" if best_a_id != 'ba/b' else 'ba/b',
             'qualityLabel': 'Audio Only',
-            'resolution': f"{int(best_audio_stream.get('abr'))} kbps Audio" if best_audio_stream.get('abr') else 'High Quality Audio',
+            'resolution': '320 kbps MP3 (HQ)' if not best_a_br else f"320 kbps MP3 (from {int(round(best_a_br))}k source)",
             'ext': 'mp3',
-            'filesizeApprox': a_size if a_size > 0 else None,
-            'filesizeFormatted': format_bytes(a_size) if a_size > 0 else 'Estimated at download',
-            'filesize': a_size if a_size > 0 else None,
+            'audioVariant': 'mp3',
+            'filesizeApprox': mp3_est_size if mp3_est_size > 0 else None,
+            'filesizeFormatted': format_bytes(mp3_est_size) if mp3_est_size > 0 else 'Estimated at download',
+            'filesize': mp3_est_size if mp3_est_size > 0 else None,
             'hasAudio': True,
             'requiresMerge': False,
-            'acodec': best_audio_stream.get('acodec') or 'mp3',
+            'acodec': 'mp3',
+            'abr': 320,
+        })
+
+        m4a_src = best_m4a_stream or best_audio_stream
+        m4a_id = str(m4a_src.get('format_id') or 'ba[ext=m4a]/ba/b')
+        m4a_br = m4a_src.get('abr') or m4a_src.get('tbr')
+        m4a_size = m4a_src.get('filesize') or m4a_src.get('filesize_approx') or 0
+        if not m4a_size and duration > 0 and m4a_br:
+            m4a_size = int((m4a_br * 1024 * duration) / 8)
+
+        parsed_options.append({
+            'formatId': f"{m4a_id}/ba[ext=m4a]/ba/b",
+            'qualityLabel': 'Audio Only',
+            'resolution': f"{int(round(m4a_br))} kbps AAC M4A (Native)" if m4a_br else 'Original AAC M4A',
+            'ext': 'm4a',
+            'audioVariant': 'm4a',
+            'filesizeApprox': m4a_size if m4a_size > 0 else None,
+            'filesizeFormatted': format_bytes(m4a_size) if m4a_size > 0 else 'Estimated at download',
+            'filesize': m4a_size if m4a_size > 0 else None,
+            'hasAudio': True,
+            'requiresMerge': False,
+            'acodec': m4a_src.get('acodec') or 'aac',
+            'abr': int(round(m4a_br)) if m4a_br else None,
         })
 
     return {
@@ -331,7 +445,7 @@ def extract_video_info(video_url):
         try:
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 raw = ydl.extract_info(video_url, download=False)
-            if raw and (raw.get('formats') or raw.get('url')):
+            if has_playable_formats(raw):
                 break
         except Exception as err:
             last_err_str = str(err)

@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
 import { Header } from '@/components/Header';
 import { UrlInputSection } from '@/components/UrlInputSection';
-import { MediaPreviewCard } from '@/components/MediaPreviewCard';
+import { MediaPreviewCard, getFormatOptionKey } from '@/components/MediaPreviewCard';
 import { DownloadProgressCard } from '@/components/DownloadProgressCard';
 import { HistorySection } from '@/components/HistorySection';
 import { SettingsModal } from '@/components/SettingsModal';
@@ -53,7 +53,7 @@ export default function Home() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analyzeError, setAnalyzeError] = useState<string | null>(null);
   const [metadata, setMetadata] = useState<VideoMetadata | null>(null);
-  const [selectedFormatId, setSelectedFormatId] = useState<string>('');
+  const [selectedOptionKey, setSelectedOptionKey] = useState<string>('');
 
   const [jobs, setJobs] = useState<DownloadJob[]>([]);
   const [isStartingDownload, setIsStartingDownload] = useState(false);
@@ -263,7 +263,9 @@ export default function Home() {
       }
 
       setMetadata(data.data);
-      setSelectedFormatId(data.data?.formats?.[0]?.formatId || '');
+      const fmts = (data.data?.formats || []) as VideoFormatOption[];
+      const defaultOpt = fmts.find((f) => !f.isUpscaled) || fmts[0];
+      setSelectedOptionKey(defaultOpt ? getFormatOptionKey(defaultOpt) : '');
     } catch (err: unknown) {
       if ((err as Error)?.name === 'AbortError') return;
       const msg = err instanceof Error ? err.message : 'Failed to analyze URL.';
@@ -285,6 +287,8 @@ export default function Home() {
     quality: string;
     uploader?: string;
     duration?: string;
+    upscale4k?: boolean;
+    isVertical?: boolean;
   }) => {
     setIsStartingDownload(true);
     setDownloadError(null);
@@ -318,6 +322,8 @@ export default function Home() {
         downloadedBytes: 0,
         totalBytes: 0,
         createdAt: new Date().toISOString(),
+        upscale4k: params.upscale4k,
+        isVertical: params.isVertical,
       };
 
       upsertJob(newJob);
@@ -338,9 +344,11 @@ export default function Home() {
       thumbnail: metadata.thumbnail,
       formatId: format.formatId,
       ext: format.ext,
-      quality: format.qualityLabel,
+      quality: format.isUpscaled ? '4K (Upscaled)' : format.qualityLabel,
       uploader: metadata.uploader,
       duration: metadata.durationFormatted,
+      upscale4k: Boolean(format.isUpscaled),
+      isVertical: metadata.isVertical,
     });
   };
 
@@ -353,6 +361,8 @@ export default function Home() {
       formatId: failedJob.formatId,
       ext: failedJob.ext,
       quality: failedJob.quality,
+      upscale4k: failedJob.upscale4k,
+      isVertical: failedJob.isVertical,
     });
   };
 
@@ -629,8 +639,8 @@ export default function Home() {
                   metadata={metadata}
                   onStartDownload={handleStartDownload}
                   isStarting={isStartingDownload}
-                  selectedFormatId={selectedFormatId}
-                  onSelectFormat={setSelectedFormatId}
+                  selectedOptionKey={selectedOptionKey}
+                  onSelectOptionKey={setSelectedOptionKey}
                 />
               </div>
             )}

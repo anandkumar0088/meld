@@ -52,6 +52,8 @@ class JobManager {
     quality: string;
     uploader?: string;
     duration?: string;
+    upscale4k?: boolean;
+    isVertical?: boolean;
   }): DownloadJob {
     const jobId = randomUUID();
     const cleanTitle = sanitizeFilename(params.title);
@@ -72,6 +74,8 @@ class JobManager {
       downloadedBytes: 0,
       totalBytes: 0,
       createdAt: new Date().toISOString(),
+      upscale4k: Boolean(params.upscale4k),
+      isVertical: Boolean(params.isVertical),
     };
 
     this.jobs.set(jobId, job);
@@ -189,10 +193,11 @@ class JobManager {
     }
 
     const ffmpeg = getFfmpegPath();
-    if (job.ext === 'mp3' && !ffmpeg) {
+    if ((job.ext === 'mp3' || job.upscale4k) && !ffmpeg) {
       job.status = 'failed';
-      job.errorMessage =
-        'FFmpeg is required to extract MP3 audio. Install imageio-ffmpeg or add FFmpeg to PATH.';
+      job.errorMessage = job.upscale4k
+        ? 'FFmpeg is required to upscale videos to 4K. Install imageio-ffmpeg or add FFmpeg to PATH.'
+        : 'FFmpeg is required to extract MP3 audio. Install imageio-ffmpeg or add FFmpeg to PATH.';
       updateDownloadStatus(jobId, 'failed', { errorMessage: job.errorMessage });
       this.notify(jobId);
       return;
@@ -226,7 +231,14 @@ class JobManager {
         job.formatId && job.formatId !== 'ba/b'
           ? `${job.formatId}/ba/b`
           : 'ba/b';
-      args.push('-f', audioFormat, '-x', '--audio-format', 'mp3', '--audio-quality', '0');
+      args.push('-f', audioFormat, '-x', '--audio-format', 'mp3', '--audio-quality', '320K');
+    } else if (job.ext === 'm4a') {
+      const audioFormat = job.formatId || 'ba[ext=m4a]/ba/b';
+      if (ffmpeg) {
+        args.push('-f', audioFormat, '-x', '--audio-format', 'm4a', '--audio-quality', '0');
+      } else {
+        args.push('-f', audioFormat);
+      }
     } else {
       const videoFormat = job.formatId
         ? `${job.formatId}/bestvideo+bestaudio/best`
@@ -321,6 +333,11 @@ class JobManager {
         const finalEntry = candidateFiles[0];
 
         if (finalEntry) {
+          if (job.upscale4k && ffmpeg) {
+            this.run4kUpscale(jobId, cleanTitle, finalEntry.fullPath, ffmpeg);
+            return;
+          }
+
           job.status = 'completed';
           job.percent = 100;
           job.filePath = finalEntry.fullPath;
@@ -363,6 +380,112 @@ class JobManager {
       this.processes.delete(jobId);
       job.status = 'failed';
       job.errorMessage = `System process error: ${err.message}`;
+      updateDownloadStatus(jobId, 'failed', { errorMessage: job.errorMessage });
+      this.notify(jobId);
+      this.cleanupJobFiles(jobId);
+    });
+  }
+
+  private run4kUpscale(
+    jobId: string,
+    cleanTitle: string,
+    sourcePath: string,
+    ffmpegPath: string
+  ): void {
+    const job = this.jobs.get(jobId);
+    if (!job || job.status === 'cancelled') {
+      this.cleanupJobFiles(jobId);
+      return;
+    }
+
+    job.status = 'merging';
+    job.percent = 100;
+    job.speed = 'Upscaling to 4K UHD (FFmpeg)...';
+    job.eta = 'Encoding';
+    this.notify(jobId);
+    updateDownloadStatus(jobId, 'merging');
+
+    const upscaledPath = path.join(TEMP_DIR, `${jobId}_${cleanTitle.substring(0, 44)}_4K.mp4`);
+    const scaleFilter = job.isVertical
+      ? 'scale=2160:-2:flags=lanczos'
+      : 'scale=-2:2160:flags=lanczos';
+
+    const ffArgs = [
+      '-y',
+      '-i',
+      sourcePath,
+      '-vf',
+      scaleFilter,
+      '-c:v',
+      'libx264',
+      '-preset',
+      'fast',
+      '-crf',
+      '18',
+      '-pix_fmt',
+      'yuv420p',
+      '-c:a',
+      'copy',
+      '-movflags',
+      '+faststart',
+      upscaledPath,
+    ];
+
+    const ffChild = spawn(/*turbopackIgnore: true*/ ffmpegPath, ffArgs, {
+      cwd: process.cwd(),
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    this.processes.set(jobId, ffChild);
+
+    let ffStderr = '';
+    ffChild.stderr.on('data', (chunk: Buffer) => {
+      ffStderr += chunk.toString('utf-8');
+    });
+
+    ffChild.on('close', (code: number) => {
+      this.processes.delete(jobId);
+
+      if (job.status === 'cancelled') {
+        this.cleanupJobFiles(jobId);
+        return;
+      }
+
+      if (code === 0 && fs.existsSync(upscaledPath)) {
+        try {
+          if (fs.existsSync(sourcePath)) fs.unlinkSync(sourcePath);
+        } catch {
+          // Ignore source cleanup error
+        }
+        const stats = fs.statSync(upscaledPath);
+        if (stats.size > 0) {
+          job.status = 'completed';
+          job.percent = 100;
+          job.filePath = upscaledPath;
+          job.fileName = path.basename(upscaledPath).replace(`${jobId}_`, '');
+          job.fileSize = stats.size;
+          job.ext = 'mp4';
+          job.completedAt = new Date().toISOString();
+          updateDownloadStatus(jobId, 'completed', {
+            filePath: upscaledPath,
+            fileSize: stats.size,
+          });
+          this.notify(jobId);
+          return;
+        }
+      }
+
+      job.status = 'failed';
+      const lines = ffStderr.trim().split(/\r?\n/);
+      job.errorMessage = lines[lines.length - 1] || 'FFmpeg 4K upscaling failed.';
+      updateDownloadStatus(jobId, 'failed', { errorMessage: job.errorMessage });
+      this.notify(jobId);
+      this.cleanupJobFiles(jobId);
+    });
+
+    ffChild.on('error', (err: Error) => {
+      this.processes.delete(jobId);
+      job.status = 'failed';
+      job.errorMessage = `FFmpeg process error: ${err.message}`;
       updateDownloadStatus(jobId, 'failed', { errorMessage: job.errorMessage });
       this.notify(jobId);
       this.cleanupJobFiles(jobId);
