@@ -1,0 +1,71 @@
+@import "tailwindcss";
+
+:root {
+  --background: #111216;
+  --surface: #181a20;
+  --surface-elevated: #1f222a;
+  --surface-container: #252833;
+  --outline: #2e3240;
+  --outline-subtle: #242733;
+  --primary: #344F87;
+  --primary-hover: #3f5fa0;
+  --primary-active: #2a4170;
+  --accent: #8ab4f8;
+  --text-main: #f0f0f3;
+  --text-muted: #9aa0a6;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --font-sans: "Roboto", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+body {
+  background-color: var(--background);
+  color: var(--text-main);
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+}
+
+/* Minimal Flat Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #111216;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #272a36;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3a3f50;
+}
+
+input:focus,
+button:focus-visible {
+  outline: 2px solid rgba(138, 180, 248, 0.45);
+  outline-offset: 2px;
+}
+
+input:focus {
+  outline: none;
+}
+
+@keyframes shimmerSlide {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(250%);
+  }
+}
+
+.animate-shimmer-slide {
+  animation: shimmerSlide 1.4s ease-in-out infinite;
+}
