@@ -289,6 +289,7 @@ export default function Home() {
     duration?: string;
     upscale4k?: boolean;
     isVertical?: boolean;
+    requiresMerge?: boolean;
   }) => {
     setIsStartingDownload(true);
     setDownloadError(null);
@@ -302,8 +303,23 @@ export default function Home() {
       });
 
       const data = await res.json();
-      if (!res.ok || !data.success || !data.jobId) {
+      if (!res.ok || !data.success || (!data.jobId && data.mode !== 'direct')) {
         throw new Error(data.error || 'Failed to start download job.');
+      }
+
+      if (data.mode === 'direct' && typeof data.directUrl === 'string') {
+        const a = document.createElement('a');
+        a.href = data.directUrl;
+        a.download = typeof data.filename === 'string' ? data.filename : '';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+
+        setNoticeMessage(
+          `Direct stream started — saving "${data.filename || params.title}" directly via browser downloads.`
+        );
+        void fetchHistory();
+        return;
       }
 
       const jobId = data.jobId as string;
@@ -350,6 +366,7 @@ export default function Home() {
       duration: metadata.durationFormatted,
       upscale4k: Boolean(format.isUpscaled),
       isVertical: metadata.isVertical,
+      requiresMerge: format.requiresMerge,
     });
   };
 

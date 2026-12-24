@@ -313,7 +313,7 @@ def map_raw_to_metadata(raw, video_url):
         upscale_opt = {
             'formatId': best_native_video['formatId'],
             'qualityLabel': '4K',
-            'resolution': '2160p (4K UHD · Upscaled)',
+            'resolution': '2160p (4K UHD · Enhanced)',
             'ext': 'mp4',
             'fps': best_native_video.get('fps'),
             'filesizeApprox': None,
@@ -394,14 +394,14 @@ def map_raw_to_metadata(raw, video_url):
     }
 
 
-def extract_video_info(video_url):
+def _run_yt_dlp_extract(video_url, format_selector=None):
     if yt_dlp is None:
         raise RuntimeError("yt-dlp is not installed in the Python environment.")
 
     cookie_file = get_cookie_file()
     has_node = shutil.which('node') is not None
 
-    # When Node.js is absent (e.g., Vercel Python Serverless), prefer mobile/VR clients without JS challenges
+    # Always try yt-dlp's default multi-client chain first (exposes 4K/2K/1080p even without Node)
     if has_node:
         client_strategies = [
             None,
@@ -410,56 +410,64 @@ def extract_video_info(video_url):
         ]
     else:
         client_strategies = [
+            None,
             ['android_vr', 'tv_downgraded'],
             ['android', 'ios'],
-            None,
         ]
 
     raw = None
     last_err_str = ''
 
-    for clients in client_strategies:
-        ydl_opts = {
-            'quiet': True,
-            'no_warnings': True,
-            'skip_download': True,
-            'extract_flat': False,
-            'no_color': True,
-            'noplaylist': True,
-            'cachedir': False,
-            'socket_timeout': 15,
-        }
-
-        if has_node:
-            ydl_opts['js_runtimes'] = {'node': {'path': None}}
-            ydl_opts['remote_components'] = ['ejs:github']
-
-        if clients:
-            ydl_opts['extractor_args'] = {
-                'youtube': {
-                    'player_client': clients,
-                }
+    try:
+        for clients in client_strategies:
+            ydl_opts = {
+                'quiet': True,
+                'no_warnings': True,
+                'skip_download': True,
+                'extract_flat': False,
+                'no_color': True,
+                'noplaylist': True,
+                'cachedir': False,
+                'socket_timeout': 15,
+                'ignore_no_formats_error': True if not format_selector else False,
             }
 
-        if cookie_file and os.path.exists(cookie_file):
-            ydl_opts['cookiefile'] = cookie_file
+            if format_selector:
+                ydl_opts['format'] = format_selector
 
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                raw = ydl.extract_info(video_url, download=False)
-            if has_playable_formats(raw):
-                break
-        except Exception as err:
-            last_err_str = str(err)
-            if any(k in last_err_str for k in ['DRM', 'Private video', 'Video unavailable', '404']):
-                break
-            continue
+            if has_node:
+                ydl_opts['js_runtimes'] = {'node': {'path': None}}
+                ydl_opts['remote_components'] = ['ejs:github']
 
-    if cookie_file and cookie_file.startswith(tempfile.gettempdir()):
-        try:
-            os.unlink(cookie_file)
-        except Exception:
-            pass
+            if clients:
+                ydl_opts['extractor_args'] = {
+                    'youtube': {
+                        'player_client': clients,
+                    }
+                }
+
+            if cookie_file and os.path.exists(cookie_file):
+                ydl_opts['cookiefile'] = cookie_file
+
+            try:
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    raw = ydl.extract_info(video_url, download=False)
+                if format_selector:
+                    if raw and (raw.get('url') or raw.get('requested_formats') or has_playable_formats(raw)):
+                        break
+                elif has_playable_formats(raw):
+                    break
+            except Exception as err:
+                last_err_str = str(err)
+                if any(k in last_err_str for k in ['DRM', 'Private video', 'Video unavailable', '404']):
+                    break
+                continue
+    finally:
+        if cookie_file and cookie_file.startswith(tempfile.gettempdir()):
+            try:
+                os.unlink(cookie_file)
+            except Exception:
+                pass
 
     if not raw:
         if 'DRM' in last_err_str:
@@ -479,7 +487,60 @@ def extract_video_info(video_url):
             clean_err = re.sub(r'^ERROR:\s*', '', last_err_str.strip())
             raise RuntimeError(clean_err if clean_err else "Failed to retrieve media information from source.")
 
+    return raw
+
+
+def extract_video_info(video_url):
+    raw = _run_yt_dlp_extract(video_url)
     return map_raw_to_metadata(raw, video_url)
+
+
+def resolve_stream_info(video_url, format_id):
+    if not format_id or not isinstance(format_id, str):
+        raise RuntimeError("A valid format ID is required.")
+
+    raw = _run_yt_dlp_extract(video_url, format_selector=format_id)
+
+    requested_formats = raw.get('requested_formats')
+    if isinstance(requested_formats, list) and len(requested_formats) > 1:
+        raise RuntimeError(
+            "This resolution combines separate video and audio tracks via FFmpeg muxing. "
+            "Configure MEDIAVAULT_BACKEND_URL for 1080p/4K muxing, or select a Native single-stream MP4 / M4A option."
+        )
+
+    chosen = requested_formats[0] if (isinstance(requested_formats, list) and len(requested_formats) == 1) else raw
+    stream_url = chosen.get('url')
+    if not stream_url or not isinstance(stream_url, str) or not stream_url.startswith(('http://', 'https://')):
+        raise RuntimeError("No direct downloadable media stream was exposed for the selected format.")
+
+    protocol = (chosen.get('protocol') or '').lower()
+    lower_url = stream_url.lower()
+    if any(p in protocol for p in ['m3u8', 'dash', 'ism']) or '.m3u8' in lower_url or '.mpd' in lower_url:
+        raise RuntimeError(
+            "This format uses segmented manifest streaming (HLS/DASH) and requires FFmpeg on MEDIAVAULT_BACKEND_URL."
+        )
+
+    ext = (chosen.get('ext') or 'mp4').lower().lstrip('.')
+    if ext not in ('mp4', 'webm', 'mkv', 'm4a', 'mp3', 'opus', 'aac', 'mov', 'ogg'):
+        ext = 'mp4'
+
+    raw_headers = chosen.get('http_headers') or raw.get('http_headers') or {}
+    safe_headers = {}
+    if isinstance(raw_headers, dict):
+        for k, v in raw_headers.items():
+            if isinstance(k, str) and isinstance(v, str) and k.lower() in (
+                'user-agent', 'referer', 'origin', 'accept', 'accept-language'
+            ):
+                safe_headers[k] = v
+
+    filesize = chosen.get('filesize') or chosen.get('filesize_approx')
+    return {
+        'streamUrl': stream_url,
+        'ext': ext,
+        'httpHeaders': safe_headers,
+        'filesize': filesize if isinstance(filesize, (int, float)) else None,
+        'title': raw.get('title') or 'Untitled Video',
+    }
 
 
 class handler(BaseHTTPRequestHandler):
@@ -531,10 +592,20 @@ class handler(BaseHTTPRequestHandler):
 
             body_bytes = self.rfile.read(content_length)
             payload = json.loads(body_bytes.decode('utf-8'))
-            url = payload.get('url', '').strip()
+            action = str(payload.get('action') or 'extract').strip().lower()
+            url = str(payload.get('url') or '').strip()
 
             if not url:
                 self._send_json(400, {'success': False, 'error': 'A video URL is required.'})
+                return
+
+            if action == 'resolve':
+                format_id = str(payload.get('formatId') or '').strip()
+                if not format_id:
+                    self._send_json(400, {'success': False, 'error': 'A formatId is required for resolve.'})
+                    return
+                resolved = resolve_stream_info(url, format_id)
+                self._send_json(200, {'success': True, 'data': resolved})
                 return
 
             metadata = extract_video_info(url)
@@ -548,12 +619,15 @@ class handler(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     if len(sys.argv) < 2:
-        sys.stderr.write("Usage: python api/extract.py <video_url>\n")
+        sys.stderr.write("Usage: python api/extract.py <video_url> [--resolve <format_id>]\n")
         sys.exit(1)
 
     target_url = sys.argv[1].strip()
     try:
-        result = extract_video_info(target_url)
+        if len(sys.argv) >= 4 and sys.argv[2] == '--resolve':
+            result = resolve_stream_info(target_url, sys.argv[3].strip())
+        else:
+            result = extract_video_info(target_url)
         sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False).encode('utf-8'))
         sys.exit(0)
     except Exception as exc:

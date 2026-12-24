@@ -111,7 +111,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     : isWorkerConfigured
     ? 'Offline'
     : health
-    ? 'Restricted'
+    ? 'Serverless Direct'
     : 'Checking...';
 
   const engineSubtitle = isExternalHealthy
@@ -121,7 +121,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     : isWorkerConfigured
     ? `Worker unreachable (${worker?.status})`
     : health
-    ? 'Extraction ready; configure MEDIAVAULT_BACKEND_URL for downloads'
+    ? 'Direct MP4/M4A ready; add MEDIAVAULT_BACKEND_URL for 4K muxing'
     : 'Checking engine status...';
 
   const tempMb = health?.storage?.tempBytes
@@ -278,15 +278,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </button>
           </div>
 
-          {/* Only show Vercel worker notice when actually in serverless restricted mode */}
+          {/* Only show Vercel worker notice when actually in serverless direct mode */}
           {isServerlessRestricted && (
             <div className="p-3 rounded-xl bg-[#201c16] border border-[#443622] text-xs text-[#d1d5db] flex items-start gap-2">
               <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <div>
-                <p className="text-amber-300 font-medium">Serverless mode detected</p>
+                <p className="text-amber-300 font-medium">Serverless Direct Mode Active</p>
                 <p className="text-[11px] text-[#9ca3af] mt-0.5 leading-relaxed">
-                  Deploy the Python worker in <code className="text-[#f0f0f3]">backend/</code> and set{' '}
-                  <code className="text-[#f0f0f3]">MEDIAVAULT_BACKEND_URL</code> to enable server-side downloading.
+                  Progressive MP4 and native M4A audio stream directly on Vercel. Deploy{' '}
+                  <code className="text-[#f0f0f3]">backend/</code> and set{' '}
+                  <code className="text-[#f0f0f3]">MEDIAVAULT_BACKEND_URL</code> for FFmpeg 1080p/4K muxing &amp; MP3 encoding.
                 </p>
               </div>
             </div>

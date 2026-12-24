@@ -413,8 +413,20 @@ export async function extractMetadata(
   }
 
   // Mode 2: Vercel Serverless environment - delegate to Python Function (/api/extract.py or /api/extract)
-  let baseUrl = '';
+  return callVercelPythonFunction<VideoMetadata>({ action: 'extract', url: videoUrl }, incomingHeaders);
+}
 
+export interface ResolvedDirectStream {
+  streamUrl: string;
+  ext: string;
+  httpHeaders: Record<string, string>;
+  filesize?: number | null;
+  title?: string;
+}
+
+function resolveVercelFunctionTarget(
+  incomingHeaders?: Headers | Record<string, string | null | undefined> | string
+): { candidateEndpoints: string[]; fetchHeaders: Record<string, string> } {
   const getHeader = (name: string): string | null => {
     if (!incomingHeaders || typeof incomingHeaders === 'string') return null;
     if (typeof (incomingHeaders as Headers).get === 'function') {
@@ -428,6 +440,7 @@ export async function extractMetadata(
   const xForwardedProto = getHeader('x-forwarded-proto')?.split(',')[0].trim() || 'https';
   const reqHost = getHeader('host')?.split(',')[0].trim() || null;
 
+  let baseUrl = '';
   if (xForwardedHost) {
     baseUrl = `${xForwardedProto}://${xForwardedHost}`;
   } else if (reqHost) {
@@ -461,21 +474,27 @@ export async function extractMetadata(
     fetchHeaders['authorization'] = authHeader;
   }
 
-  const candidateEndpoints = [
-    `${baseUrl}/api/extract`,
-    `${baseUrl}/api/extract.py`,
-  ];
+  return {
+    candidateEndpoints: [`${baseUrl}/api/extract`, `${baseUrl}/api/extract.py`],
+    fetchHeaders,
+  };
+}
 
+async function callVercelPythonFunction<T>(
+  payload: Record<string, unknown>,
+  incomingHeaders?: Headers | Record<string, string | null | undefined> | string
+): Promise<T> {
+  const { candidateEndpoints, fetchHeaders } = resolveVercelFunctionTarget(incomingHeaders);
   let lastError: Error | null = null;
 
   for (const endpoint of candidateEndpoints) {
-    console.log(`[MediaVault Engine] Delegating extraction to Vercel Python runtime: ${endpoint}`);
+    console.log(`[MediaVault Engine] Delegating to Vercel Python runtime: ${endpoint}`);
 
     try {
       const res = await fetch(endpoint, {
         method: 'POST',
         headers: fetchHeaders,
-        body: JSON.stringify({ url: videoUrl }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(55000),
       });
 
@@ -495,12 +514,14 @@ export async function extractMetadata(
         throw new Error(`Python extraction function returned status ${res.status}`);
       }
 
-      return data.data as VideoMetadata;
+      return data.data as T;
     } catch (err: unknown) {
       lastError = err instanceof Error ? err : new Error(String(err));
       const msg = lastError.message;
       if (
         msg.includes('restricted automated access') ||
+        msg.includes('FFmpeg muxing') ||
+        msg.includes('segmented manifest') ||
         msg.includes('Platform requires login') ||
         msg.includes('DRM') ||
         msg.includes('private') ||
@@ -519,6 +540,73 @@ export async function extractMetadata(
   console.error('[MediaVault Engine] All Python function endpoints failed:', errMsg);
   throw new Error(
     `Video extraction engine is unavailable. Neither local Python nor Vercel Python function was reachable (${errMsg}).`
+  );
+}
+
+/**
+ * Resolves a single progressive/audio media stream URL without server-side buffering/muxing.
+ */
+export async function resolveDirectStream(
+  videoUrl: string,
+  formatId: string,
+  incomingHeaders?: Headers | Record<string, string | null | undefined> | string
+): Promise<ResolvedDirectStream> {
+  const pythonCmd = findPythonBinary();
+  if (pythonCmd) {
+    const extractScript = path.resolve(process.cwd(), 'api', 'extract.py');
+    if (fs.existsSync(/*turbopackIgnore: true*/ extractScript)) {
+      return new Promise((resolve, reject) => {
+        const child = spawn(/*turbopackIgnore: true*/ pythonCmd, [extractScript, videoUrl, '--resolve', formatId], {
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdoutData = '';
+        let stderrData = '';
+        let settled = false;
+
+        const killTimer = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            try {
+              child.kill();
+            } catch {
+              // Ignore
+            }
+            reject(new Error('Stream resolution timed out. Please try again.'));
+          }
+        }, 45000);
+
+        child.stdout.on('data', (chunk: Buffer) => {
+          stdoutData += chunk.toString('utf-8');
+        });
+        child.stderr.on('data', (chunk: Buffer) => {
+          stderrData += chunk.toString('utf-8');
+        });
+        child.on('close', (code: number) => {
+          clearTimeout(killTimer);
+          if (settled) return;
+          settled = true;
+          if (code !== 0) {
+            return reject(new Error(parseYtDlpError(stderrData)));
+          }
+          try {
+            resolve(JSON.parse(stdoutData.trim()) as ResolvedDirectStream);
+          } catch (err: unknown) {
+            reject(new Error(`Failed to parse stream resolution: ${(err as Error).message}`));
+          }
+        });
+        child.on('error', (err: Error) => {
+          clearTimeout(killTimer);
+          if (settled) return;
+          settled = true;
+          reject(new Error(`Failed to resolve direct stream: ${err.message}`));
+        });
+      });
+    }
+  }
+
+  return callVercelPythonFunction<ResolvedDirectStream>(
+    { action: 'resolve', url: videoUrl, formatId },
+    incomingHeaders
   );
 }
 
@@ -751,11 +839,11 @@ export function processRawMetadata(raw: RawYtDlpOutput, originalUrl: string): Vi
     parsedOptions.unshift({
       formatId: bestNativeVideo.formatId,
       qualityLabel: '4K',
-      resolution: '2160p (4K UHD · Upscaled)',
+      resolution: '2160p (4K UHD · Enhanced)',
       ext: 'mp4',
       fps: bestNativeVideo.fps,
       filesizeApprox: undefined,
-      filesizeFormatted: 'Upscaled via FFmpeg',
+      filesizeFormatted: '4K Enhanced',
       hasAudio: true,
       requiresMerge: true,
       isUpscaled: true,

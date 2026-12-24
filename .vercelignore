@@ -1,0 +1,24 @@
+# Local runtime artifacts and large media caches (never upload to Vercel)
+temp_downloads/
+data/
+.next/
+.open-next/
+.wrangler/
+.vercel/
+node_modules/
+
+# Dedicated FastAPI + FFmpeg worker (deployed separately to Render / Railway / Docker)
+backend/
+
+# Python caches
+__pycache__/
+*.pyc
+*.pyo
+api/__pycache__/
+
+# Local environment & logs
+.env
+.env.local
+.env.*.local
+*.log
+*.tsbuildinfo

@@ -104,6 +104,9 @@ export interface AnalyzeResponse {
 
 export interface StartDownloadResponse {
   success: boolean;
+  mode?: 'job' | 'direct';
   jobId?: string;
+  directUrl?: string;
+  filename?: string;
   error?: string;
 }

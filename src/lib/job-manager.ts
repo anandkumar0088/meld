@@ -406,28 +406,44 @@ class JobManager {
     updateDownloadStatus(jobId, 'merging');
 
     const upscaledPath = path.join(TEMP_DIR, `${jobId}_${cleanTitle.substring(0, 44)}_4K.mp4`);
-    const scaleFilter = job.isVertical
-      ? 'scale=2160:-2:flags=lanczos'
-      : 'scale=-2:2160:flags=lanczos';
-    const isSourceMp4 = path.extname(sourcePath).toLowerCase() === '.mp4';
+    const scalePart = job.isVertical
+      ? 'scale=2160:-2:flags=lanczos+accurate_rnd+full_chroma_int'
+      : 'scale=-2:2160:flags=lanczos+accurate_rnd+full_chroma_int';
+    const vfChain = [
+      'deblock=filter=weak:block=4',
+      'hqdn3d=1.0:1.0:2.5:2.5',
+      scalePart,
+      'format=yuv420p',
+      'cas=strength=0.5',
+      'unsharp=3:3:0.35:3:3:0.0',
+    ].join(',');
 
     const ffArgs = [
       '-y',
       '-i',
       sourcePath,
       '-vf',
-      scaleFilter,
+      vfChain,
       '-c:v',
       'libx264',
+      '-profile:v',
+      'high',
+      '-level:v',
+      '5.2',
       '-preset',
-      'veryfast',
+      'fast',
       '-crf',
-      '19',
+      '15',
+      '-tune',
+      'film',
       '-pix_fmt',
       'yuv420p',
       '-c:a',
-      isSourceMp4 ? 'copy' : 'aac',
-      ...(isSourceMp4 ? [] : ['-b:a', '256k']),
+      'aac',
+      '-b:a',
+      '256k',
+      '-ar',
+      '48000',
       '-movflags',
       '+faststart',
       '-progress',

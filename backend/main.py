@@ -408,6 +408,7 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
             "noplaylist": True,
             "cachedir": False,
             "socket_timeout": 20,
+            "ignore_no_formats_error": True,
         }
 
         if has_node:
@@ -615,7 +616,7 @@ def extract_media_info_core(video_url: str) -> Dict[str, Any]:
         parsed_options.insert(0, {
             "formatId": best_native_video["formatId"],
             "qualityLabel": "4K",
-            "resolution": "2160p (4K UHD · Upscaled)",
+            "resolution": "2160p (4K UHD · Enhanced)",
             "ext": "mp4",
             "fps": best_native_video.get("fps"),
             "filesizeApprox": None,
@@ -889,13 +890,19 @@ def run_download_worker(job_id: str, clean_title: str):
                         job["eta"] = "Encoding"
 
                     upscaled_file = TEMP_STORAGE_DIR / f"{job_id}_{clean_title[:44]}_4K.mp4"
-                    scale_filter = (
-                        "scale=2160:-2:flags=lanczos"
+                    scale_part = (
+                        "scale=2160:-2:flags=lanczos+accurate_rnd+full_chroma_int"
                         if job.get("isVertical")
-                        else "scale=-2:2160:flags=lanczos"
+                        else "scale=-2:2160:flags=lanczos+accurate_rnd+full_chroma_int"
                     )
-                    is_source_mp4 = final_file.suffix.lower() == ".mp4"
-                    audio_args = ["-c:a", "copy"] if is_source_mp4 else ["-c:a", "aac", "-b:a", "256k"]
+                    vf_chain = (
+                        f"deblock=filter=weak:block=4,"
+                        f"hqdn3d=1.0:1.0:2.5:2.5,"
+                        f"{scale_part},"
+                        f"format=yuv420p,"
+                        f"cas=strength=0.5,"
+                        f"unsharp=3:3:0.35:3:3:0.0"
+                    )
                     ff_proc = subprocess.Popen(
                         [
                             ffmpeg_exe,
@@ -903,16 +910,27 @@ def run_download_worker(job_id: str, clean_title: str):
                             "-i",
                             str(final_file),
                             "-vf",
-                            scale_filter,
+                            vf_chain,
                             "-c:v",
                             "libx264",
+                            "-profile:v",
+                            "high",
+                            "-level:v",
+                            "5.2",
                             "-preset",
-                            "veryfast",
+                            "fast",
                             "-crf",
-                            "19",
+                            "15",
+                            "-tune",
+                            "film",
                             "-pix_fmt",
                             "yuv420p",
-                            *audio_args,
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "256k",
+                            "-ar",
+                            "48000",
                             "-movflags",
                             "+faststart",
                             str(upscaled_file),
@@ -1113,7 +1131,7 @@ def cancel_download_endpoint(job_id: str):
     return {"success": True, "message": "Job cancelled successfully."}
 
 
-@app.get("/api/download/file/{job_id}")
+@app.api_route("/api/download/file/{job_id}", methods=["GET", "HEAD"])
 def download_file_endpoint(job_id: str):
     if not job_id or not re.match(r"^[0-9a-fA-F-]+$", job_id):
         raise HTTPException(status_code=400, detail="Invalid job ID format.")

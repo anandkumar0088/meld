@@ -101,7 +101,7 @@ export const MediaPreviewCard: React.FC<MediaPreviewCardProps> = ({
         ? 'Original native AAC M4A stream (no lossy transcoding)'
         : '320 kbps high-bitrate MP3 audio extraction (via FFmpeg)'
       : selectedFormat.isUpscaled
-      ? `4K UHD Lanczos upscale (${selectedFormat.width}×${selectedFormat.height}) + best audio via FFmpeg`
+      ? `4K UHD detail-enhanced mastering (${selectedFormat.width}×${selectedFormat.height} · deblock + CAS sharpen + CRF 15)`
       : selectedFormat.requiresMerge
       ? `Video + ${selectedFormat.abr ? `${selectedFormat.abr}k ` : ''}best audio losslessly muxed via FFmpeg`
       : 'Direct progressive stream with audio included'
@@ -178,7 +178,7 @@ export const MediaPreviewCard: React.FC<MediaPreviewCardProps> = ({
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#344F87]/25 border border-[#8ab4f8]/25 text-[11px] font-medium text-[#b8d2ff]">
-                  4K Upscale Available
+                  4K Detail Enhance
                 </span>
               )}
               {maxFps >= 50 && (
@@ -226,7 +226,7 @@ export const MediaPreviewCard: React.FC<MediaPreviewCardProps> = ({
                 const optionKey = getFormatOptionKey(fmt);
                 const isSelected = optionKey === (selectedFormat ? getFormatOptionKey(selectedFormat) : '');
                 const isHighFps = Boolean(fmt.fps && fmt.fps >= 50);
-                const codecLabel = fmt.isUpscaled ? 'UPSCALE' : formatCodecLabel(fmt.vcodec);
+                const codecLabel = fmt.isUpscaled ? '4K ENHANCE' : formatCodecLabel(fmt.vcodec);
                 return (
                   <button
                     key={optionKey}
@@ -359,7 +359,7 @@ export const MediaPreviewCard: React.FC<MediaPreviewCardProps> = ({
                 <Download className="w-4 h-4" />
                 <span>
                   Download {selectedFormat ? getQualityBadge(selectedFormat) : ''}
-                  {selectedFormat?.isUpscaled ? ' (Upscale)' : ''}
+                  {selectedFormat?.isUpscaled ? ' (Enhanced)' : ''}
                 </span>
               </>
             )}

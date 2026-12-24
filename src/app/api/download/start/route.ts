@@ -2,11 +2,12 @@ import { randomUUID } from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   isValidFormatId,
+  sanitizeFilename,
   sanitizeOutputExtension,
   validateAndNormalizeUrl,
 } from '@/lib/security';
 import { jobManager } from '@/lib/job-manager';
-import { isDownloadEngineAvailable, normalizeBackendUrl } from '@/lib/engine';
+import { isDownloadEngineAvailable, normalizeBackendUrl, resolveDirectStream } from '@/lib/engine';
 import { saveDownloadRecord } from '@/lib/db';
 
 export const maxDuration = 60;
@@ -14,7 +15,19 @@ export const maxDuration = 60;
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const { url, title, thumbnail, formatId, ext, quality, uploader, duration, upscale4k, isVertical } = body;
+    const {
+      url,
+      title,
+      thumbnail,
+      formatId,
+      ext,
+      quality,
+      uploader,
+      duration,
+      upscale4k,
+      isVertical,
+      requiresMerge,
+    } = body;
 
     const validation = validateAndNormalizeUrl(url);
     if (!validation.valid || !validation.url) {
@@ -91,17 +104,95 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // 2. Check if local Python and FFmpeg are available
+    // 2. Serverless fallback when no local Python+FFmpeg and no dedicated backend are attached
     if (!isDownloadEngineAvailable()) {
-      return NextResponse.json(
-        {
-          success: false,
-          error:
-            'Direct media downloading and stream multiplexing require a server environment with Python and FFmpeg installed. On Vercel serverless, video extraction and analysis are fully functional. To enable server-side video downloading on production, connect a dedicated backend worker via MEDIAVAULT_BACKEND_URL or run the application in a Docker/Node environment.',
-          code: 'SERVERLESS_ENVIRONMENT_LIMITATION',
-        },
-        { status: 503 }
-      );
+      const needsFfmpeg =
+        Boolean(upscale4k) || Boolean(requiresMerge) || String(formatId).includes('+');
+
+      if (needsFfmpeg) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              '4K Detail Enhance and merged DASH streams require FFmpeg on a dedicated worker (MEDIAVAULT_BACKEND_URL). For instant serverless downloads on Vercel, select a Native MP4 or Original Audio (M4A) option.',
+            code: 'SERVERLESS_ENVIRONMENT_LIMITATION',
+          },
+          { status: 503 }
+        );
+      }
+
+      try {
+        const resolved = await resolveDirectStream(validation.url, formatId, req.headers);
+
+        if (safeExt === 'mp3' && resolved.ext !== 'mp3') {
+          return NextResponse.json(
+            {
+              success: false,
+              error:
+                'MP3 320 kbps transcoding requires FFmpeg (MEDIAVAULT_BACKEND_URL). Select "Original Audio (M4A)" for instant direct download on Vercel.',
+              code: 'SERVERLESS_MP3_REQUIRES_FFMPEG',
+            },
+            { status: 422 }
+          );
+        }
+
+        const cdnCheck = validateAndNormalizeUrl(resolved.streamUrl);
+        if (!cdnCheck.valid || !cdnCheck.url) {
+          return NextResponse.json(
+            { success: false, error: 'Resolved CDN media stream failed security validation.' },
+            { status: 502 }
+          );
+        }
+
+        const actualExt = sanitizeOutputExtension(resolved.ext || safeExt);
+        const safeBaseTitle = sanitizeFilename(cleanTitle, 'video');
+        const directJobId = randomUUID();
+
+        saveDownloadRecord({
+          id: randomUUID(),
+          jobId: directJobId,
+          url: validation.url,
+          title: cleanTitle,
+          uploader,
+          duration,
+          thumbnail,
+          quality: cleanQuality,
+          format: actualExt,
+          filesize:
+            typeof resolved.filesize === 'number' && resolved.filesize > 0
+              ? Math.round(resolved.filesize)
+              : undefined,
+          status: 'completed',
+        });
+
+        const streamParams = new URLSearchParams({
+          url: validation.url,
+          formatId,
+          title: safeBaseTitle,
+          ext: actualExt,
+        });
+
+        return NextResponse.json({
+          success: true,
+          mode: 'direct',
+          jobId: directJobId,
+          directUrl: `/api/download/stream?${streamParams.toString()}`,
+          filename: `${safeBaseTitle}.${actualExt}`,
+        });
+      } catch (directErr: unknown) {
+        const msg =
+          directErr instanceof Error
+            ? directErr.message
+            : 'Direct stream resolution failed in serverless mode.';
+        return NextResponse.json(
+          {
+            success: false,
+            error: msg,
+            code: 'SERVERLESS_DIRECT_STREAM_ERROR',
+          },
+          { status: 422 }
+        );
+      }
     }
 
     // 3. Launch local background download job

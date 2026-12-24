@@ -35,16 +35,25 @@ export async function GET(
         const reader = backendRes.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
+        let streamClosed = false;
 
         const passthrough = new ReadableStream({
           async pull(controller) {
+            if (streamClosed) return;
             try {
               const { done, value } = await reader.read();
               if (done) {
-                controller.close();
+                streamClosed = true;
+                try {
+                  controller.close();
+                } catch {
+                  // Stream already closed
+                }
                 return;
               }
-              controller.enqueue(value);
+              if (!streamClosed) {
+                controller.enqueue(value);
+              }
 
               buffer += decoder.decode(value, { stream: true });
               const lines = buffer.split(/\r?\n/);
@@ -69,10 +78,18 @@ export async function GET(
                 }
               }
             } catch (err) {
-              controller.error(err);
+              if (!streamClosed) {
+                streamClosed = true;
+                try {
+                  controller.error(err);
+                } catch {
+                  // Ignore closed stream error
+                }
+              }
             }
           },
           cancel() {
+            streamClosed = true;
             reader.cancel().catch(() => {});
           },
         });
